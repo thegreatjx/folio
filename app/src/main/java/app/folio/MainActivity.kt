@@ -7,8 +7,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +28,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,8 +53,11 @@ import app.folio.ui.editor.TransactionEditorSheet
 import app.folio.ui.home.HomeScreen
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.settings.ProfileScreen
+import app.folio.ui.theme.FolioRadii
+import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTheme
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 
@@ -68,6 +73,22 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: FolioViewModel = viewModel(factory = vmFactory)
             val state by vm.uiState.collectAsStateWithLifecycle()
+            val isDark = resolveIsDarkTheme(state.prefs.themeMode)
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                )
+                onDispose {}
+            }
             FolioTheme(themeMode = state.prefs.themeMode, privacyMode = state.prefs.hideAmounts) {
                 FolioRootScaffold(vm = vm, state = state)
             }
@@ -120,71 +141,102 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
         Box(Modifier.fillMaxSize().statusBarsPadding()) {
             if (0 in mountedTabs) KeepAliveTabLayer(currentTab == 0) {
                 HomeScreen(
-                    state = state, onPrevMonth = vm::prevMonth, onNextMonth = vm::nextMonth,
+                    state = state,
+                    onPrevMonth = vm::prevMonth,
+                    onNextMonth = vm::nextMonth,
                     onSearchChange = vm::setSearchQuery,
                     onOpenCalendar = { vm.setAnalyticsCalendarTab(true); onSelectTab(1) },
-                    onOpenQuickAdd = openQuickAdd, onDeleteTx = vm::deleteTransaction,
-                    onRefundTx = vm::createRefund, onSettleReimburse = vm::settleReimbursement,
+                    onOpenQuickAdd = openQuickAdd,
+                    onDeleteTx = vm::deleteTransaction,
+                    onRefundTx = vm::createRefund,
+                    onSettleReimburse = vm::settleReimbursement,
                     onClearHighlight = vm::clearHighlight,
                 )
             }
             if (1 in mountedTabs) KeepAliveTabLayer(currentTab == 1) {
                 AnalyticsScreen(
-                    state = state, onPrevMonth = vm::prevMonth, onNextMonth = vm::nextMonth,
-                    onSelectMonth = vm::setMonth, onToggleCalendarMode = vm::setAnalyticsCalendarTab,
-                    onSelectPeriodKind = vm::setAnalyticsPeriodKind, onStepPeriod = vm::stepAnalyticsPeriod,
-                    onSelectCustomRange = vm::setAnalyticsCustomRange, onSelectNetWorthMonths = vm::setNetWorthMonthsBack,
+                    state = state,
+                    onPrevMonth = vm::prevMonth,
+                    onNextMonth = vm::nextMonth,
+                    onSelectMonth = vm::setMonth,
+                    onToggleCalendarMode = vm::setAnalyticsCalendarTab,
+                    onSelectPeriodKind = vm::setAnalyticsPeriodKind,
+                    onStepPeriod = vm::stepAnalyticsPeriod,
+                    onSelectCustomRange = vm::setAnalyticsCustomRange,
+                    onSelectNetWorthMonths = vm::setNetWorthMonthsBack,
                     onQuickAddForDate = { editorArgs = EditorLaunchArgs(dateOverride = it) },
-                    onDeleteTx = vm::deleteTransaction, onRefundTx = vm::createRefund,
+                    onDeleteTx = vm::deleteTransaction,
+                    onRefundTx = vm::createRefund,
                     onSettleReimburse = vm::settleReimbursement,
                 )
             }
             if (2 in mountedTabs) KeepAliveTabLayer(currentTab == 2) {
                 AccountsScreen(
-                    state = state, onToggleListView = vm::setAssetsListView,
-                    onReconcile = vm::reconcileAccount, onCreateAccount = vm::createAccount,
+                    state = state,
+                    onToggleListView = vm::setAssetsListView,
+                    onReconcile = vm::reconcileAccount,
+                    onCreateAccount = vm::createAccount,
                     onQuickTransfer = { editorArgs = EditorLaunchArgs(tabOverride = 2, accountOverride = it.id) },
                     onQuickRepay = { editorArgs = EditorLaunchArgs(tabOverride = 3, specialAction = "REPAYMENT", accountOverride = it.id) },
                 )
             }
             if (3 in mountedTabs) KeepAliveTabLayer(currentTab == 3) {
                 ProfileScreen(
-                    state = state, onThemeChange = vm::setThemeMode, onToggleHide = vm::toggleHideAmounts,
-                    onSaveBudget = vm::saveMonthlyBudget, onBudgetWarnPercentChange = vm::setBudgetWarnPercent,
-                    onExportBytes = vm::exportEncryptedBackup, onImportBytes = vm::importEncryptedBackup,
+                    state = state,
+                    onThemeChange = vm::setThemeMode,
+                    onToggleHide = vm::toggleHideAmounts,
+                    onSaveBudget = vm::saveMonthlyBudget,
+                    onBudgetWarnPercentChange = vm::setBudgetWarnPercent,
+                    onExportBytes = vm::exportEncryptedBackup,
+                    onImportBytes = vm::importEncryptedBackup,
                 )
             }
 
             FloatingNavDock(
-                tabs = navTabs, selectedIndex = currentTab, fabExpanded = showEditor,
-                onSelectTab = onSelectTab, onFabClick = openQuickAdd,
-                modifier = Modifier.align(Alignment.BottomCenter).zIndex(10f).navigationBarsPadding(),
+                tabs = navTabs,
+                selectedIndex = currentTab,
+                fabExpanded = showEditor,
+                onSelectTab = onSelectTab,
+                onFabClick = openQuickAdd,
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(10f),
             )
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomCenter).zIndex(11f)
-                    .navigationBarsPadding().padding(bottom = 92.dp, start = 20.dp, end = 20.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(11f)
+                    .navigationBarsPadding()
+                    .padding(bottom = 96.dp, start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal),
             ) { data ->
                 Snackbar(
-                    snackbarData = data, containerColor = colors.inkPrimary,
-                    contentColor = colors.canvas, actionColor = colors.accent, shape = RoundedCornerShape(16.dp),
+                    snackbarData = data,
+                    containerColor = colors.inkPrimary,
+                    contentColor = colors.canvas,
+                    actionColor = colors.accent,
+                    shape = RoundedCornerShape(FolioRadii.control),
                 )
             }
         }
 
         AnimatedVisibility(
             visible = showEditor,
-            enter = slideInVertically(tween(160, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(140)),
-            exit = slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(120)),
+            enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) { it / 4 } + fadeIn(tween(150)),
+            exit = slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { it / 4 } + fadeOut(tween(120)),
         ) {
             val args = editorArgs ?: EditorLaunchArgs()
             TransactionEditorSheet(
-                accounts = state.accounts, defaultAccountId = state.prefs.lastAccountId,
-                defaultChannel = state.prefs.lastChannel, initialMode = state.prefs.lastComposerMode,
-                seenQuickSamples = state.prefs.seenQuickSamples, initialTabOverride = args.tabOverride,
-                initialSpecialAction = args.specialAction, initialAccountOverride = args.accountOverride,
-                initialDateOverride = args.dateOverride, onModeChanged = vm::setComposerMode,
-                onQuickSampleUsed = vm::markQuickSamplesSeen, onDismiss = { editorArgs = null },
+                accounts = state.accounts,
+                defaultAccountId = state.prefs.lastAccountId,
+                defaultChannel = state.prefs.lastChannel,
+                initialMode = state.prefs.lastComposerMode,
+                seenQuickSamples = state.prefs.seenQuickSamples,
+                initialTabOverride = args.tabOverride,
+                initialSpecialAction = args.specialAction,
+                initialAccountOverride = args.accountOverride,
+                initialDateOverride = args.dateOverride,
+                onModeChanged = vm::setComposerMode,
+                onQuickSampleUsed = vm::markQuickSamplesSeen,
+                onDismiss = { editorArgs = null },
                 onCommit = { drafts, accId, ch, summary, closeAfter ->
                     vm.commitTransactions(drafts, accId, ch, summary)
                     if (closeAfter) editorArgs = null
@@ -196,7 +248,7 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
 
 @Composable
 private fun KeepAliveTabLayer(visible: Boolean, content: @Composable () -> Unit) {
-    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(100), label = "tab_alpha")
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(110), label = "tab_alpha")
     Box(
         modifier = Modifier
             .fillMaxSize()
