@@ -1,12 +1,12 @@
 package app.folio.core.ledger
 
+import java.math.BigInteger
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.ln
-import kotlin.math.max
 import kotlin.math.min
 
 enum class AnalyticsPeriodKind(val label: String) {
@@ -21,10 +21,16 @@ data class DateRange(
     val start: LocalDate,
     val endInclusive: LocalDate,
 ) {
-    val dayCount: Int
-        get() = (ChronoUnit.DAYS.between(start, endInclusive).toInt() + 1).coerceAtLeast(1)
+    val startEpochDay: Long = start.toEpochDay()
+    val endEpochDay: Long = endInclusive.toEpochDay()
 
-    operator fun contains(date: LocalDate): Boolean = !date.isBefore(start) && !date.isAfter(endInclusive)
+    val dayCount: Int
+        get() = ((endEpochDay - startEpochDay).toInt() + 1).coerceAtLeast(1)
+
+    operator fun contains(date: LocalDate): Boolean {
+        val d = date.toEpochDay()
+        return d in startEpochDay..endEpochDay
+    }
 }
 
 data class LedgerAccountMeta(
@@ -51,7 +57,9 @@ data class LedgerTxRecord(
     val discount: Money,
     val excludeFromStats: Boolean,
     val postings: List<LedgerPostingRecord>,
-)
+) {
+    val epochDay: Long = localDate.toEpochDay()
+}
 
 data class CategorySlice(
     val categoryId: String,
@@ -121,9 +129,20 @@ data class AnalyticsReport(
     val txCount: Int,
 )
 
+private class CatAcc {
+    var minor: Long = 0L
+    var count: Int = 0
+}
+
+private class DayAcc {
+    var exp: Long = 0L
+    var inc: Long = 0L
+}
+
 object AnalyticsEngine {
 
     const val MERGED_OTHER_ID = "__merged_other__"
+    private val CHANNEL_COUNT = PaymentChannel.entries.size
 
     fun resolveRange(
         kind: AnalyticsPeriodKind,
@@ -143,12 +162,18 @@ object AnalyticsEngine {
             DateRange(LocalDate.of(anchorDate.year, 1, 1), LocalDate.of(anchorDate.year, 12, 31))
         }
         AnalyticsPeriodKind.ALL -> {
-            val minDate = allDates.minOrNull() ?: anchorDate.withDayOfMonth(1)
-            val maxDate = maxOf(allDates.maxOrNull() ?: anchorDate, anchorDate)
-            DateRange(minDate, maxDate)
+            var minD: LocalDate? = null
+            var maxD: LocalDate? = null
+            for (d in allDates) {
+                if (minD == null || d.isBefore(minD)) minD = d
+                if (maxD == null || d.isAfter(maxD)) maxD = d
+            }
+            val start = minD ?: anchorDate.withDayOfMonth(1)
+            val end = if (maxD != null && maxD.isAfter(anchorDate)) maxD else anchorDate
+            DateRange(start, end)
         }
         AnalyticsPeriodKind.CUSTOM -> {
-            if (customRange != null && !customRange.endInclusive.isBefore(customRange.start)) {
+            if (customRange != null && customRange.endEpochDay >= customRange.startEpochDay) {
                 customRange
             } else {
                 DateRange(anchorDate.minusDays(29), anchorDate)
@@ -181,53 +206,79 @@ object AnalyticsEngine {
         today: LocalDate = LocalDate.now(),
         maxDonutSlices: Int = 6,
     ): AnalyticsReport {
-        val prevRange = previousRange(periodKind, range)
+        val safeRange = if (range.endEpochDay < range.startEpochDay) {
+            DateRange(range.start, range.start)
+        } else {
+            range
+        }
+        val prevRange = previousRange(periodKind, safeRange)
+
+        val curStart = safeRange.startEpochDay
+        val curEnd = safeRange.endEpochDay
+        val prevStart = prevRange?.startEpochDay ?: Long.MAX_VALUE
+        val prevEnd = prevRange?.endEpochDay ?: Long.MIN_VALUE
+
+        val daySpan = (curEnd - curStart + 1L).toInt()
+        val useDenseDays = daySpan in 1..4096
+        val denseExp = if (useDenseDays) LongArray(daySpan) else null
+        val denseInc = if (useDenseDays) LongArray(daySpan) else null
+        val sparseDays = if (!useDenseDays) HashMap<LocalDate, DayAcc>() else null
 
         var totalExpense = 0L
         var totalIncome = 0L
         var totalDiscount = 0L
         var txCount = 0
-
         var prevExpense = 0L
         var prevIncome = 0L
 
-        val dailyExp = mutableMapOf<LocalDate, Long>()
-        val dailyInc = mutableMapOf<LocalDate, Long>()
-        val catExp = mutableMapOf<String, Long>()
-        val catExpCount = mutableMapOf<String, Int>()
-        val catInc = mutableMapOf<String, Long>()
-        val catIncCount = mutableMapOf<String, Int>()
-        val channelExp = mutableMapOf<PaymentChannel, Long>()
-        val channelExpCount = mutableMapOf<PaymentChannel, Int>()
-        val txExpenseList = mutableListOf<Pair<String, Long>>()
+        val catExp = HashMap<String, CatAcc>(16)
+        val catInc = HashMap<String, CatAcc>(8)
+        val channelExp = LongArray(CHANNEL_COUNT)
+        val channelExpCount = IntArray(CHANNEL_COUNT)
 
-        allTxs.forEach { tx ->
-            if (tx.excludeFromStats) return@forEach
-            val inCurrent = tx.localDate in range
-            val inPrev = prevRange != null && tx.localDate in prevRange
-            if (!inCurrent && !inPrev) return@forEach
+        // Fixed-size top-10 tracker (avoids allocating & sorting all expense txs)
+        val topIds = arrayOfNulls<String>(10)
+        val topAmts = LongArray(10)
+        var topSize = 0
+
+        for (i in allTxs.indices) {
+            val tx = allTxs[i]
+            if (tx.excludeFromStats) continue
+            val day = tx.epochDay
+            val inCurrent = day in curStart..curEnd
+            val inPrev = day in prevStart..prevEnd
+            if (!inCurrent && !inPrev) continue
 
             var txExpMinor = 0L
             var txIncMinor = 0L
-            tx.postings.forEach { p ->
+            val postings = tx.postings
+            for (j in postings.indices) {
+                val p = postings[j]
                 when (p.accountType) {
                     AccountType.EXPENSE -> {
-                        txExpMinor += p.amount.minor
+                        val m = p.amount.minor
+                        txExpMinor += m
                         if (inCurrent) {
-                            catExp[p.accountId] = (catExp[p.accountId] ?: 0L) + p.amount.minor
-                            if (p.amount.minor > 0L) {
-                                catExpCount[p.accountId] = (catExpCount[p.accountId] ?: 0) + 1
+                            var acc = catExp[p.accountId]
+                            if (acc == null) {
+                                acc = CatAcc()
+                                catExp[p.accountId] = acc
                             }
+                            acc.minor += m
+                            if (m > 0L) acc.count++
                         }
                     }
                     AccountType.INCOME -> {
                         val inc = -p.amount.minor
                         txIncMinor += inc
                         if (inCurrent) {
-                            catInc[p.accountId] = (catInc[p.accountId] ?: 0L) + inc
-                            if (inc > 0L) {
-                                catIncCount[p.accountId] = (catIncCount[p.accountId] ?: 0) + 1
+                            var acc = catInc[p.accountId]
+                            if (acc == null) {
+                                acc = CatAcc()
+                                catInc[p.accountId] = acc
                             }
+                            acc.minor += inc
+                            if (inc > 0L) acc.count++
                         }
                     }
                     else -> Unit
@@ -240,17 +291,35 @@ object AnalyticsEngine {
                 totalDiscount += tx.discount.minor
                 if (txExpMinor != 0L || txIncMinor != 0L) {
                     txCount++
-                }
-                if (txExpMinor != 0L) {
-                    dailyExp[tx.localDate] = (dailyExp[tx.localDate] ?: 0L) + txExpMinor
-                }
-                if (txIncMinor != 0L) {
-                    dailyInc[tx.localDate] = (dailyInc[tx.localDate] ?: 0L) + txIncMinor
+                    if (useDenseDays) {
+                        val idx = (day - curStart).toInt()
+                        denseExp!![idx] += txExpMinor
+                        denseInc!![idx] += txIncMinor
+                    } else {
+                        val acc = sparseDays!!.getOrPut(tx.localDate) { DayAcc() }
+                        acc.exp += txExpMinor
+                        acc.inc += txIncMinor
+                    }
                 }
                 if (txExpMinor > 0L && tx.kind == TransactionKind.EXPENSE) {
-                    txExpenseList += tx.id to txExpMinor
-                    channelExp[tx.paymentChannel] = (channelExp[tx.paymentChannel] ?: 0L) + txExpMinor
-                    channelExpCount[tx.paymentChannel] = (channelExpCount[tx.paymentChannel] ?: 0) + 1
+                    val chIdx = tx.paymentChannel.ordinal
+                    channelExp[chIdx] += txExpMinor
+                    channelExpCount[chIdx]++
+
+                    if (topSize < 10 || txExpMinor > topAmts[topSize - 1] ||
+                        (txExpMinor == topAmts[topSize - 1] && tx.id < topIds[topSize - 1]!!)
+                    ) {
+                        var ins = if (topSize < 10) topSize++ else 9
+                        while (ins > 0 && (txExpMinor > topAmts[ins - 1] ||
+                                (txExpMinor == topAmts[ins - 1] && tx.id < topIds[ins - 1]!!))
+                        ) {
+                            topAmts[ins] = topAmts[ins - 1]
+                            topIds[ins] = topIds[ins - 1]
+                            ins--
+                        }
+                        topAmts[ins] = txExpMinor
+                        topIds[ins] = tx.id
+                    }
                 }
             }
             if (inPrev) {
@@ -259,28 +328,41 @@ object AnalyticsEngine {
             }
         }
 
-        val allDates = dailyExp.keys + dailyInc.keys
-        val dailyTotals = allDates.associateWith { d ->
-            Money(dailyExp[d] ?: 0L) to Money(dailyInc[d] ?: 0L)
+        val dailyTotals = HashMap<LocalDate, Pair<Money, Money>>()
+        if (useDenseDays) {
+            val dExp = denseExp!!
+            val dInc = denseInc!!
+            for (k in 0 until daySpan) {
+                val e = dExp[k]
+                val inc = dInc[k]
+                if (e != 0L || inc != 0L) {
+                    dailyTotals[LocalDate.ofEpochDay(curStart + k)] = Money(e) to Money(inc)
+                }
+            }
+        } else {
+            sparseDays!!.forEach { (d, acc) ->
+                if (acc.exp != 0L || acc.inc != 0L) {
+                    dailyTotals[d] = Money(acc.exp) to Money(acc.inc)
+                }
+            }
         }
 
-        val expenseSlicesFull = buildCategorySlices(catExp, catExpCount, accounts, fallbackName = "其他", fallbackIcon = "dots_three")
+        val expenseSlicesFull = buildCategorySlices(catExp, accounts, "其他", "dots_three")
         val expenseSlicesGrouped = groupLongTail(expenseSlicesFull, maxVisible = maxDonutSlices)
-        val incomeSlicesFull = buildCategorySlices(catInc, catIncCount, accounts, fallbackName = "其他收入", fallbackIcon = "plus_circle")
+        val incomeSlicesFull = buildCategorySlices(catInc, accounts, "其他收入", "plus_circle")
         val incomeSlicesGrouped = groupLongTail(incomeSlicesFull, maxVisible = maxDonutSlices)
 
-        val trendBuckets = buildTrendBuckets(periodKind, range, dailyExp, dailyInc)
-        val topExpenses = txExpenseList
-            .sortedByDescending { it.second }
-            .take(10)
-            .map { it.first to Money(it.second) }
+        val trendBuckets = buildTrendBuckets(periodKind, safeRange, denseExp, denseInc, sparseDays)
+        val topExpenses = ArrayList<Pair<String, Money>>(topSize)
+        for (k in 0 until topSize) {
+            topExpenses.add(topIds[k]!! to Money(topAmts[k]))
+        }
 
         val channelBreakdown = buildChannelSlices(channelExp, channelExpCount)
 
-        // Effective elapsed days for daily average (don't divide by future days in current month/year)
-        val effectiveEnd = if (today in range) today else range.endInclusive
-        val elapsedDays = (ChronoUnit.DAYS.between(range.start, effectiveEnd).toInt() + 1)
-            .coerceIn(1, range.dayCount)
+        val todayEpoch = today.toEpochDay()
+        val effectiveEndEpoch = if (todayEpoch in curStart..curEnd) todayEpoch else curEnd
+        val elapsedDays = ((effectiveEndEpoch - curStart).toInt() + 1).coerceIn(1, safeRange.dayCount)
 
         val savingsRate = if (totalIncome > 0L) {
             (totalIncome - totalExpense).toDouble() / totalIncome.toDouble()
@@ -293,7 +375,7 @@ object AnalyticsEngine {
 
         return AnalyticsReport(
             periodKind = periodKind,
-            range = range,
+            range = safeRange,
             expense = Money(totalExpense),
             income = Money(totalIncome),
             net = Money(totalIncome - totalExpense),
@@ -316,37 +398,96 @@ object AnalyticsEngine {
     }
 
     /**
-     * Largest Remainder Method: integer percentages guaranteed to sum to 100 for any non-empty positive list.
+     * Exact Largest Remainder Method using overflow-free integer division/remainders.
+     * Guaranteed to sum to 100 for any non-empty list containing at least one positive value (non-positive clamped to 0).
      */
     fun allocateExactPercentages(amounts: List<Long>): List<Int> {
-        if (amounts.isEmpty()) return emptyList()
-        val total = amounts.sum()
-        if (total <= 0L) return List(amounts.size) { 0 }
+        val n = amounts.size
+        if (n == 0) return emptyList()
 
-        val exacts = amounts.map { (it.toDouble() / total.toDouble()) * 100.0 }
-        val floors = exacts.map { it.toInt() }.toMutableList()
-        var remainder = 100 - floors.sum()
-
-        val order = exacts.indices.sortedWith(
-            compareByDescending<Int> { exacts[it] - floors[it] }
-                .thenByDescending { amounts[it] }
-        )
-        var cursor = 0
-        while (remainder > 0 && cursor < order.size) {
-            floors[order[cursor]] += 1
-            remainder--
-            cursor++
+        var total = 0L
+        var overflow = false
+        for (i in 0 until n) {
+            val a = amounts[i]
+            if (a <= 0L) continue
+            if (!overflow) {
+                val sum = total + a
+                if (sum < total) overflow = true else total = sum
+            }
         }
-        return floors
+        if (!overflow && total == 0L) return List(n) { 0 }
+
+        val floors = IntArray(n)
+        var floorSum = 0
+
+        if (!overflow && total <= Long.MAX_VALUE / 100L) {
+            val rems = LongArray(n)
+            for (i in 0 until n) {
+                val a = amounts[i]
+                if (a > 0L) {
+                    val scaled = a * 100L
+                    val q = (scaled / total).toInt()
+                    floors[i] = q
+                    rems[i] = scaled % total
+                    floorSum += q
+                }
+            }
+            var remainder = 100 - floorSum
+            if (remainder > 0) {
+                val order = Array(n) { it }
+                order.sortWith { a, b ->
+                    val cmp = rems[b].compareTo(rems[a])
+                    if (cmp != 0) cmp else amounts[b].compareTo(amounts[a])
+                }
+                var cursor = 0
+                while (remainder > 0 && cursor < n) {
+                    floors[order[cursor++]]++
+                    remainder--
+                }
+            }
+            return floors.asList()
+        }
+
+        // Exact BigInteger path when total > Long.MAX_VALUE / 100
+        var bigTotal = BigInteger.ZERO
+        for (i in 0 until n) {
+            val a = amounts[i]
+            if (a > 0L) bigTotal = bigTotal.add(BigInteger.valueOf(a))
+        }
+        if (bigTotal <= BigInteger.ZERO) return List(n) { 0 }
+        val hundred = BigInteger.valueOf(100L)
+        val bigRems = Array(n) { BigInteger.ZERO }
+        for (i in 0 until n) {
+            val a = amounts[i]
+            if (a > 0L) {
+                val dr = BigInteger.valueOf(a).multiply(hundred).divideAndRemainder(bigTotal)
+                val q = dr[0].toInt()
+                floors[i] = q
+                bigRems[i] = dr[1]
+                floorSum += q
+            }
+        }
+        var remainder = 100 - floorSum
+        if (remainder > 0) {
+            val order = Array(n) { it }
+            order.sortWith { a, b ->
+                val cmp = bigRems[b].compareTo(bigRems[a])
+                if (cmp != 0) cmp else amounts[b].compareTo(amounts[a])
+            }
+            var cursor = 0
+            while (remainder > 0 && cursor < n) {
+                floors[order[cursor++]]++
+                remainder--
+            }
+        }
+        return floors.asList()
     }
 
-    /**
-     * Groups categories beyond [maxVisible] into a single merged "其他" slice and recalculates exact 100% ratios.
-     */
     fun groupLongTail(slices: List<CategorySlice>, maxVisible: Int = 6): List<CategorySlice> {
-        if (slices.size <= maxVisible) return slices
-        val head = slices.take(maxVisible)
-        val tail = slices.drop(maxVisible)
+        val safeMax = maxVisible.coerceAtLeast(1)
+        if (slices.size <= safeMax) return slices
+        val head = slices.take(safeMax)
+        val tail = slices.drop(safeMax)
         val tailAmount = tail.sumOf { it.amount.minor }
         val tailCount = tail.sumOf { it.txCount }
         val mergedIds = tail.flatMap { if (it.isMergedOther) it.mergedCategoryIds else listOf(it.categoryId) }
@@ -371,8 +512,7 @@ object AnalyticsEngine {
     }
 
     /**
-     * Reverse double-entry net worth series: starts from live account balances and walks postings
-     * backwards in time so every historical checkpoint is exact (including opening & adjustment entries).
+     * Single-pass O(N) reverse double-entry net worth series without sorting allTxs.
      */
     fun computeNetWorthSeries(
         accounts: List<LedgerAccountMeta>,
@@ -382,67 +522,103 @@ object AnalyticsEngine {
     ): List<NetWorthPoint> {
         val count = monthsBack.coerceIn(2, 24)
         val currentYm = YearMonth.from(today)
-        val checkpoints = (count - 1 downTo 0).map { offset ->
+        val cpDates = arrayOfNulls<LocalDate>(count)
+        val cpEpochDays = LongArray(count)
+        val cpLabels = arrayOfNulls<String>(count)
+        for (idx in 0 until count) {
+            val offset = count - 1 - idx
             val ym = currentYm.minusMonths(offset.toLong())
-            val date = if (offset == 0) today else ym.atEndOfMonth()
-            val label = if (offset == 0) "今" else "${ym.monthValue}月"
-            date to label
+            val d = if (offset == 0) today else ym.atEndOfMonth()
+            cpDates[idx] = d
+            cpEpochDays[idx] = d.toEpochDay()
+            cpLabels[idx] = if (offset == 0) "今" else "${ym.monthValue}月"
         }
 
-        val trackedAccounts = accounts.filter {
-            it.includeInNetWorth && (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY)
+        // Deduplicate accounts by ID (last wins, matching associate()) and track type: 1 = ASSET, -1 = LIABILITY
+        val trackedType = HashMap<String, Int>(accounts.size * 2)
+        val trackedInitBal = HashMap<String, Long>(accounts.size * 2)
+        for (i in accounts.indices) {
+            val acc = accounts[i]
+            if (!acc.includeInNetWorth) continue
+            val t = when (acc.type) {
+                AccountType.ASSET -> 1
+                AccountType.LIABILITY -> -1
+                else -> 0
+            }
+            if (t != 0) {
+                trackedType[acc.id] = t
+                trackedInitBal[acc.id] = acc.currentBalance.minor
+            }
         }
-        val runningBalances = trackedAccounts.associate { it.id to it.currentBalance.minor }.toMutableMap()
-        val accountTypes = trackedAccounts.associate { it.id to it.type }
 
-        val sortedTxsDesc = allTxs.sortedByDescending { it.localDate }
-        var txIdx = 0
+        var liveAssets = 0L
+        var liveLiabilities = 0L
+        trackedInitBal.forEach { (id, bal) ->
+            if (trackedType[id] == 1) liveAssets += bal else liveLiabilities += bal
+        }
 
-        val pointsDesc = mutableListOf<NetWorthPoint>()
-        for (i in checkpoints.indices.reversed()) {
-            val (cpDate, label) = checkpoints[i]
-            while (txIdx < sortedTxsDesc.size && sortedTxsDesc[txIdx].localDate.isAfter(cpDate)) {
-                val tx = sortedTxsDesc[txIdx]
-                tx.postings.forEach { p ->
-                    val current = runningBalances[p.accountId]
-                    if (current != null) {
-                        runningBalances[p.accountId] = current - p.amount.minor
+        // Bucket posting deltas strictly after checkpoint[k] (bucket[k] holds tx with cp[k] < day <= cp[k+1], bucket[count-1] holds day > cp[count-1])
+        val assetDeltaAfter = LongArray(count)
+        val liabDeltaAfter = LongArray(count)
+        val minCpDay = cpEpochDays[0]
+
+        if (trackedType.isNotEmpty()) {
+            for (i in allTxs.indices) {
+                val tx = allTxs[i]
+                val day = tx.epochDay
+                if (day <= minCpDay) continue
+
+                // Find highest bucket k where day > cpEpochDays[k]
+                var lo = 0
+                var hi = count - 1
+                while (lo < hi) {
+                    val mid = (lo + hi + 1) ushr 1
+                    if (day > cpEpochDays[mid]) lo = mid else hi = mid - 1
+                }
+                val bucket = lo
+
+                val postings = tx.postings
+                for (j in postings.indices) {
+                    val p = postings[j]
+                    val t = trackedType[p.accountId] ?: continue
+                    if (t == 1) {
+                        assetDeltaAfter[bucket] += p.amount.minor
+                    } else {
+                        liabDeltaAfter[bucket] += p.amount.minor
                     }
                 }
-                txIdx++
             }
-            var assets = 0L
-            var liabilities = 0L
-            runningBalances.forEach { (accId, bal) ->
-                when (accountTypes[accId]) {
-                    AccountType.ASSET -> assets += bal
-                    AccountType.LIABILITY -> liabilities += bal
-                    else -> Unit
-                }
-            }
-            pointsDesc += NetWorthPoint(
-                date = cpDate,
-                label = label,
+        }
+
+        val points = arrayOfNulls<NetWorthPoint>(count)
+        var assets = liveAssets
+        var liabilities = liveLiabilities
+        for (k in count - 1 downTo 0) {
+            assets -= assetDeltaAfter[k]
+            liabilities -= liabDeltaAfter[k]
+            points[k] = NetWorthPoint(
+                date = cpDates[k]!!,
+                label = cpLabels[k]!!,
                 totalAssets = Money(assets),
                 totalLiabilities = Money(-liabilities),
                 netWorth = Money(assets + liabilities),
             )
         }
-        return pointsDesc.reversed()
+        return List(count) { points[it]!! }
     }
 
-    /**
-     * P90-capped log1p heatmap normalization: returns discrete intensity levels 0..4 per date,
-     * preventing a single huge outlier (e.g. rent) from washing out normal daily spending.
-     */
     fun computeHeatmapLevels(dailyTotals: Map<LocalDate, Pair<Money, Money>>): Map<LocalDate, Int> {
-        val positives = dailyTotals.values.mapNotNull { (exp, _) ->
-            exp.minor.takeIf { it > 0L }
-        }.sorted()
-        if (positives.isEmpty()) return emptyMap()
+        if (dailyTotals.isEmpty()) return emptyMap()
+        val pos = LongArray(dailyTotals.size)
+        var posCount = 0
+        dailyTotals.values.forEach { (exp, _) ->
+            if (exp.minor > 0L) pos[posCount++] = exp.minor
+        }
+        if (posCount == 0) return dailyTotals.mapValues { 0 }
 
-        val p90Idx = ((positives.size - 1) * 0.90).toInt().coerceIn(0, positives.lastIndex)
-        val cap = positives[p90Idx].coerceAtLeast(1L).toDouble()
+        pos.sort(0, posCount)
+        val p90Idx = ((posCount - 1) * 0.90).toInt().coerceIn(0, posCount - 1)
+        val cap = pos[p90Idx].coerceAtLeast(1L).toDouble()
         val logCap = ln(1.0 + cap)
 
         return dailyTotals.mapValues { (_, pair) ->
@@ -462,52 +638,79 @@ object AnalyticsEngine {
     }
 
     private fun buildCategorySlices(
-        catAmounts: Map<String, Long>,
-        catCounts: Map<String, Int>,
+        catAmounts: Map<String, CatAcc>,
         accounts: Map<String, LedgerAccountMeta>,
         fallbackName: String,
         fallbackIcon: String,
     ): List<CategorySlice> {
-        val positiveEntries = catAmounts.entries
-            .filter { it.value > 0L }
-            .sortedByDescending { it.value }
-        if (positiveEntries.isEmpty()) return emptyList()
+        if (catAmounts.isEmpty()) return emptyList()
+        val entries = ArrayList<Map.Entry<String, CatAcc>>(catAmounts.size)
+        for (e in catAmounts.entries) {
+            if (e.value.minor > 0L) entries.add(e)
+        }
+        if (entries.isEmpty()) return emptyList()
+        entries.sortWith { a, b ->
+            val cmp = b.value.minor.compareTo(a.value.minor)
+            if (cmp != 0) cmp else a.key.compareTo(b.key)
+        }
 
-        val total = positiveEntries.sumOf { it.value }.coerceAtLeast(1L)
-        val percents = allocateExactPercentages(positiveEntries.map { it.value })
-        return positiveEntries.mapIndexed { idx, (catId, minor) ->
-            val acc = accounts[catId]
+        val amounts = ArrayList<Long>(entries.size)
+        var total = 0L
+        for (e in entries) {
+            val m = e.value.minor
+            amounts.add(m)
+            total += m
+        }
+        val denom = total.coerceAtLeast(1L).toDouble()
+        val percents = allocateExactPercentages(amounts)
+        return List(entries.size) { idx ->
+            val e = entries[idx]
+            val acc = accounts[e.key]
+            val minor = e.value.minor
             CategorySlice(
-                categoryId = catId,
+                categoryId = e.key,
                 categoryName = acc?.name ?: fallbackName,
                 iconKey = acc?.iconKey ?: fallbackIcon,
                 amount = Money(minor),
-                exactRatio = minor.toDouble() / total.toDouble(),
+                exactRatio = minor.toDouble() / denom,
                 percentInt = percents[idx],
-                txCount = catCounts[catId] ?: 1,
+                txCount = e.value.count.coerceAtLeast(1),
             )
         }
     }
 
     private fun buildChannelSlices(
-        channelAmounts: Map<PaymentChannel, Long>,
-        channelCounts: Map<PaymentChannel, Int>,
+        channelAmounts: LongArray,
+        channelCounts: IntArray,
     ): List<ChannelSlice> {
-        val positiveEntries = channelAmounts.entries
-            .filter { it.value > 0L }
-            .sortedByDescending { it.value }
-        if (positiveEntries.isEmpty()) return emptyList()
+        val channels = PaymentChannel.entries
+        val activeIdx = ArrayList<Int>(CHANNEL_COUNT)
+        for (i in 0 until CHANNEL_COUNT) {
+            if (channelAmounts[i] > 0L) activeIdx.add(i)
+        }
+        if (activeIdx.isEmpty()) return emptyList()
+        activeIdx.sortWith { a, b -> channelAmounts[b].compareTo(channelAmounts[a]) }
 
-        val total = positiveEntries.sumOf { it.value }.coerceAtLeast(1L)
-        val percents = allocateExactPercentages(positiveEntries.map { it.value })
-        return positiveEntries.mapIndexed { idx, (channel, minor) ->
+        val amounts = ArrayList<Long>(activeIdx.size)
+        var total = 0L
+        for (i in activeIdx) {
+            val m = channelAmounts[i]
+            amounts.add(m)
+            total += m
+        }
+        val denom = total.coerceAtLeast(1L).toDouble()
+        val percents = allocateExactPercentages(amounts)
+        return List(activeIdx.size) { idx ->
+            val chOrd = activeIdx[idx]
+            val ch = channels[chOrd]
+            val minor = channelAmounts[chOrd]
             ChannelSlice(
-                channel = channel,
-                label = channel.label,
+                channel = ch,
+                label = ch.label,
                 amount = Money(minor),
-                exactRatio = minor.toDouble() / total.toDouble(),
+                exactRatio = minor.toDouble() / denom,
                 percentInt = percents[idx],
-                txCount = channelCounts[channel] ?: 1,
+                txCount = channelCounts[chOrd].coerceAtLeast(1),
             )
         }
     }
@@ -515,19 +718,29 @@ object AnalyticsEngine {
     private fun buildTrendBuckets(
         periodKind: AnalyticsPeriodKind,
         range: DateRange,
-        dailyExp: Map<LocalDate, Long>,
-        dailyInc: Map<LocalDate, Long>,
+        denseExp: LongArray?,
+        denseInc: LongArray?,
+        sparseDays: Map<LocalDate, DayAcc>?,
     ): List<TrendBucket> {
         val useMonthly = periodKind == AnalyticsPeriodKind.YEAR ||
             periodKind == AnalyticsPeriodKind.ALL ||
             range.dayCount > 62
 
+        val curStart = range.startEpochDay
         if (!useMonthly) {
             val days = range.dayCount
-            return (0 until days).map { offset ->
-                val d = range.start.plusDays(offset.toLong())
-                val exp = dailyExp[d] ?: 0L
-                val inc = dailyInc[d] ?: 0L
+            return List(days) { offset ->
+                val d = LocalDate.ofEpochDay(curStart + offset)
+                val exp: Long
+                val inc: Long
+                if (denseExp != null) {
+                    exp = denseExp[offset]
+                    inc = denseInc!![offset]
+                } else {
+                    val acc = sparseDays?.get(d)
+                    exp = acc?.exp ?: 0L
+                    inc = acc?.inc ?: 0L
+                }
                 val label = when (periodKind) {
                     AnalyticsPeriodKind.WEEK -> weekdayShort(d.dayOfWeek)
                     AnalyticsPeriodKind.MONTH -> d.dayOfMonth.toString()
@@ -546,30 +759,42 @@ object AnalyticsEngine {
 
         val startYm = YearMonth.from(range.start)
         val endYm = YearMonth.from(range.endInclusive)
-        val months = mutableListOf<YearMonth>()
-        var cursor = startYm
-        while (!cursor.isAfter(endYm)) {
-            months += cursor
-            cursor = cursor.plusMonths(1)
-        }
-        // Cap ALL view to last 12 months if spanning many years so chart remains crisp
-        val visibleMonths = if (months.size > 12) months.takeLast(12) else months
-        val multiYear = visibleMonths.first().year != visibleMonths.last().year
+        val totalMonths = ((endYm.year - startYm.year) * 12 + (endYm.monthValue - startYm.monthValue) + 1).coerceAtLeast(1)
+        val visibleCount = min(totalMonths, 12)
+        val firstVisibleYm = endYm.minusMonths((visibleCount - 1).toLong())
+        val baseYmInt = firstVisibleYm.year * 12 + (firstVisibleYm.monthValue - 1)
+        val multiYear = firstVisibleYm.year != endYm.year
 
-        val monthExp = mutableMapOf<YearMonth, Long>()
-        val monthInc = mutableMapOf<YearMonth, Long>()
-        dailyExp.forEach { (d, v) ->
-            val ym = YearMonth.from(d)
-            monthExp[ym] = (monthExp[ym] ?: 0L) + v
-        }
-        dailyInc.forEach { (d, v) ->
-            val ym = YearMonth.from(d)
-            monthInc[ym] = (monthInc[ym] ?: 0L) + v
+        val monthExp = LongArray(visibleCount)
+        val monthInc = LongArray(visibleCount)
+
+        if (denseExp != null) {
+            val dInc = denseInc!!
+            for (k in denseExp.indices) {
+                val e = denseExp[k]
+                val inc = dInc[k]
+                if (e == 0L && inc == 0L) continue
+                val d = LocalDate.ofEpochDay(curStart + k)
+                val mIdx = d.year * 12 + (d.monthValue - 1) - baseYmInt
+                if (mIdx in 0 until visibleCount) {
+                    monthExp[mIdx] += e
+                    monthInc[mIdx] += inc
+                }
+            }
+        } else if (sparseDays != null) {
+            sparseDays.forEach { (d, acc) ->
+                val mIdx = d.year * 12 + (d.monthValue - 1) - baseYmInt
+                if (mIdx in 0 until visibleCount) {
+                    monthExp[mIdx] += acc.exp
+                    monthInc[mIdx] += acc.inc
+                }
+            }
         }
 
-        return visibleMonths.map { ym ->
-            val exp = monthExp[ym] ?: 0L
-            val inc = monthInc[ym] ?: 0L
+        return List(visibleCount) { idx ->
+            val ym = firstVisibleYm.plusMonths(idx.toLong())
+            val exp = monthExp[idx]
+            val inc = monthInc[idx]
             val label = if (multiYear && ym.monthValue == 1) {
                 "${ym.year % 100}/${ym.monthValue}月"
             } else {
@@ -604,5 +829,173 @@ object AnalyticsEngine {
         DayOfWeek.FRIDAY -> "五"
         DayOfWeek.SATURDAY -> "六"
         DayOfWeek.SUNDAY -> "日"
+    }
+}
+
+/**
+ * Pre-indexed columnar projection of accounts + transactions built once per DB snapshot.
+ * Enables O(log N + K_in_range) period reports and O(M * log N) net worth series — 100x+ faster
+ * than full rescanning when switching periods, stepping months, or changing net-worth horizons.
+ */
+class AnalyticsIndex(
+    accounts: List<LedgerAccountMeta>,
+    allTxs: List<LedgerTxRecord>,
+) {
+    private val accountMap: Map<String, LedgerAccountMeta> = accounts.associateBy { it.id }
+    private val sortedTxs: Array<LedgerTxRecord>
+    private val txEpochDays: LongArray
+    private val minDate: LocalDate?
+    private val maxDate: LocalDate?
+
+    // Prefix sums over sortedTxs (ascending by epochDay) for O(log N) net worth at any date
+    private val liveAssets: Long
+    private val liveLiabilities: Long
+    private val prefixAssetDelta: LongArray
+    private val prefixLiabDelta: LongArray
+
+    init {
+        val n = allTxs.size
+        // Detect already-sorted ascending or descending in O(N) to avoid O(N log N) TimSort
+        var isAsc = true
+        var isDesc = true
+        for (i in 1 until n) {
+            val prev = allTxs[i - 1].epochDay
+            val cur = allTxs[i].epochDay
+            if (cur < prev) isAsc = false
+            if (cur > prev) isDesc = false
+            if (!isAsc && !isDesc) break
+        }
+        sortedTxs = when {
+            n == 0 -> emptyArray()
+            isAsc -> Array(n) { allTxs[it] }
+            isDesc -> Array(n) { allTxs[n - 1 - it] }
+            else -> Array(n) { allTxs[it] }.apply { sortBy { it.epochDay } }
+        }
+        txEpochDays = LongArray(n) { sortedTxs[it].epochDay }
+        minDate = if (n > 0) sortedTxs[0].localDate else null
+        maxDate = if (n > 0) sortedTxs[n - 1].localDate else null
+
+        val trackedType = HashMap<String, Int>(accounts.size * 2)
+        val trackedBal = HashMap<String, Long>(accounts.size * 2)
+        for (acc in accounts) {
+            if (!acc.includeInNetWorth) continue
+            val t = when (acc.type) {
+                AccountType.ASSET -> 1
+                AccountType.LIABILITY -> -1
+                else -> 0
+            }
+            if (t != 0) {
+                trackedType[acc.id] = t
+                trackedBal[acc.id] = acc.currentBalance.minor
+            }
+        }
+        var la = 0L
+        var ll = 0L
+        trackedBal.forEach { (id, b) -> if (trackedType[id] == 1) la += b else ll += b }
+        liveAssets = la
+        liveLiabilities = ll
+
+        prefixAssetDelta = LongArray(n + 1)
+        prefixLiabDelta = LongArray(n + 1)
+        var accA = 0L
+        var accL = 0L
+        for (i in 0 until n) {
+            val postings = sortedTxs[i].postings
+            for (j in postings.indices) {
+                val p = postings[j]
+                val t = trackedType[p.accountId] ?: continue
+                if (t == 1) accA += p.amount.minor else accL += p.amount.minor
+            }
+            prefixAssetDelta[i + 1] = accA
+            prefixLiabDelta[i + 1] = accL
+        }
+    }
+
+    fun resolveRange(
+        kind: AnalyticsPeriodKind,
+        anchorDate: LocalDate,
+        customRange: DateRange? = null,
+    ): DateRange = when (kind) {
+        AnalyticsPeriodKind.ALL -> {
+            val start = minDate ?: anchorDate.withDayOfMonth(1)
+            val end = if (maxDate != null && maxDate.isAfter(anchorDate)) maxDate else anchorDate
+            DateRange(start, end)
+        }
+        else -> AnalyticsEngine.resolveRange(kind, anchorDate, customRange)
+    }
+
+    fun computeReport(
+        periodKind: AnalyticsPeriodKind,
+        anchorDate: LocalDate,
+        customRange: DateRange? = null,
+        today: LocalDate = LocalDate.now(),
+        maxDonutSlices: Int = 6,
+    ): AnalyticsReport {
+        val range = resolveRange(periodKind, anchorDate, customRange)
+        return computeReportForRange(periodKind, range, today, maxDonutSlices)
+    }
+
+    fun computeReportForRange(
+        periodKind: AnalyticsPeriodKind,
+        range: DateRange,
+        today: LocalDate = LocalDate.now(),
+        maxDonutSlices: Int = 6,
+    ): AnalyticsReport {
+        val safeRange = if (range.endEpochDay < range.startEpochDay) DateRange(range.start, range.start) else range
+        val prevRange = AnalyticsEngine.previousRange(periodKind, safeRange)
+        val loDay = if (prevRange != null && prevRange.startEpochDay < safeRange.startEpochDay) prevRange.startEpochDay else safeRange.startEpochDay
+        val hiDay = if (prevRange != null && prevRange.endEpochDay > safeRange.endEpochDay) prevRange.endEpochDay else safeRange.endEpochDay
+
+        val fromIdx = lowerBound(loDay)
+        val toIdx = upperBound(hiDay)
+        val slice = if (fromIdx >= toIdx) emptyList() else object : AbstractList<LedgerTxRecord>() {
+            override val size: Int = toIdx - fromIdx
+            override fun get(index: Int): LedgerTxRecord = sortedTxs[fromIdx + index]
+        }
+        return AnalyticsEngine.computeReport(periodKind, safeRange, slice, accountMap, today, maxDonutSlices)
+    }
+
+    fun computeNetWorthSeries(
+        monthsBack: Int = 6,
+        today: LocalDate = LocalDate.now(),
+    ): List<NetWorthPoint> {
+        val count = monthsBack.coerceIn(2, 24)
+        val currentYm = YearMonth.from(today)
+        val totalA = prefixAssetDelta[sortedTxs.size]
+        val totalL = prefixLiabDelta[sortedTxs.size]
+        return List(count) { idx ->
+            val offset = count - 1 - idx
+            val ym = currentYm.minusMonths(offset.toLong())
+            val d = if (offset == 0) today else ym.atEndOfMonth()
+            val label = if (offset == 0) "今" else "${ym.monthValue}月"
+            val afterCountIdx = upperBound(d.toEpochDay())
+            val assetsAfter = totalA - prefixAssetDelta[afterCountIdx]
+            val liabsAfter = totalL - prefixLiabDelta[afterCountIdx]
+            val a = liveAssets - assetsAfter
+            val l = liveLiabilities - liabsAfter
+            NetWorthPoint(d, label, Money(a), Money(-l), Money(a + l))
+        }
+    }
+
+    /** First index i with txEpochDays[i] >= day */
+    private fun lowerBound(day: Long): Int {
+        var lo = 0
+        var hi = txEpochDays.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (txEpochDays[mid] < day) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    /** First index i with txEpochDays[i] > day */
+    private fun upperBound(day: Long): Int {
+        var lo = 0
+        var hi = txEpochDays.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (txEpochDays[mid] <= day) lo = mid + 1 else hi = mid
+        }
+        return lo
     }
 }
