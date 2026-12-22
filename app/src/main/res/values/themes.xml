@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Folio" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F5F9FD</item>
+    </style>
+</resources>
