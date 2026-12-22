@@ -4,9 +4,10 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import app.folio.core.ledger.AnalyticsIndex
+import app.folio.core.ledger.AnalyticsEngine
 import app.folio.core.ledger.AnalyticsPeriodKind
 import app.folio.core.ledger.AnalyticsReport
+import app.folio.core.ledger.DailyLedgerIndex
 import app.folio.core.ledger.DateRange
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.LedgerEngine
@@ -68,11 +69,11 @@ data class FolioUiState(
 
 private class BaseSnapshot(
     val accounts: List<AccountModel>,
+    val accountMap: Map<String, AccountModel>,
     val allItems: List<TransactionItem>,
+    val index: DailyLedgerIndex,
     val netWorth: NetWorthSummary,
-    val activeDays: Int,
     val budgets: List<BudgetEntity>,
-    val index: AnalyticsIndex,
 )
 
 private data class ReportBundle(
@@ -101,18 +102,17 @@ class FolioViewModel(
         repo.observeBudgets(),
     ) { accounts, rawTx, budgets ->
         val allItems = repo.mapTransactions(rawTx, accounts)
-        val activeDays = allItems.mapTo(HashSet()) { it.localDate }.size
         BaseSnapshot(
             accounts = accounts,
+            accountMap = accounts.associateBy { it.id },
             allItems = allItems,
+            index = DailyLedgerIndex.build(accounts, allItems, isSortedDesc = true),
             netWorth = repo.computeNetWorth(accounts),
-            activeDays = activeDays,
             budgets = budgets,
-            index = repo.buildAnalyticsIndex(accounts, allItems),
         )
     }.flowOn(Dispatchers.Default)
 
-    // Decoupled derived flows: searchQuery / toast / highlight / prefs NEVER recompute analytics or monthly stats
+    // Decoupled derived flows backed by compact per-day DailyLedgerIndex (~17 KB/year, zero tx copies)
     private val monthlyFlow = combine(selectedMonth, baseDataFlow) { ym, base ->
         val summary = repo.computeMonthlySummary(ym, base.allItems)
         val ymStr = ym.toString()
@@ -126,7 +126,9 @@ class FolioViewModel(
         analyticsPeriodKind, analyticsAnchorDate, analyticsCustomRange, selectedMonth, baseDataFlow,
     ) { kind, anchor, custom, ym, base ->
         val effectiveAnchor = if (kind == AnalyticsPeriodKind.MONTH) ym.atDay(1) else anchor
-        ReportBundle(kind, effectiveAnchor, base.index.computeReport(kind, effectiveAnchor, custom))
+        val range = base.index.resolveRange(kind, effectiveAnchor, custom)
+        val report = base.index.computeReport(kind, range, base.accountMap)
+        ReportBundle(kind, effectiveAnchor, report)
     }.flowOn(Dispatchers.Default)
 
     private val netWorthSeriesFlow = combine(netWorthMonthsBack, baseDataFlow) { months, base ->
@@ -146,7 +148,7 @@ class FolioViewModel(
             allTransactions = base.allItems,
             netWorth = base.netWorth,
             monthly = monthly,
-            profileStats = ProfileStats(base.activeDays, base.allItems.size, monthly.transactions.size),
+            profileStats = ProfileStats(base.index.dayCount, base.allItems.size, monthly.transactions.size),
             monthlyBudget = budget,
             analyticsPeriodKind = reportBundle.kind,
             analyticsAnchorDate = reportBundle.anchor,

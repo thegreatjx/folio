@@ -3,13 +3,12 @@ package app.folio.data.repo
 import androidx.compose.runtime.Immutable
 import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
-import app.folio.core.ledger.AnalyticsIndex
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.HlcClock
-import app.folio.core.ledger.LedgerAccountMeta
+import app.folio.core.ledger.LedgerAccountView
 import app.folio.core.ledger.LedgerEngine
-import app.folio.core.ledger.LedgerPostingRecord
-import app.folio.core.ledger.LedgerTxRecord
+import app.folio.core.ledger.LedgerPostingView
+import app.folio.core.ledger.LedgerTxView
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.ReimburseStatus
@@ -37,23 +36,23 @@ import java.time.ZoneId
 
 @Immutable
 data class AccountModel(
-    val id: String,
-    val name: String,
-    val type: AccountType,
-    val subType: AccountSubType,
-    val balance: Money,
+    override val id: String,
+    override val name: String,
+    override val type: AccountType,
+    override val subType: AccountSubType,
+    override val balance: Money,
     val cardLast4: String? = null,
     val creditLimit: Money? = null,
     val billingDay: Int? = null,
     val repaymentDay: Int? = null,
-    val includeInNetWorth: Boolean = true,
-    val iconKey: String = "wallet",
+    override val includeInNetWorth: Boolean = true,
+    override val iconKey: String = "wallet",
     val sortOrder: Int = 0,
     val bankCode: String? = null,
     val bankName: String? = null,
     val brandColorHex: String? = null,
     val accountNote: String? = null,
-) {
+) : LedgerAccountView {
     val displayName: String get() = if (!cardLast4.isNullOrBlank()) "$name ($cardLast4)" else name
     val resolvedBank: BankPreset? get() = BankCatalog.findByCode(bankCode) ?: BankCatalog.matchByName(bankName ?: name)
     val owedAmount: Money get() = if (balance.isNegative) -balance else Money.ZERO
@@ -79,20 +78,20 @@ data class CreateAccountInput(
 
 @Immutable
 data class PostingItem(
-    val accountId: String,
+    override val accountId: String,
     val accountName: String,
-    val accountType: AccountType,
+    override val accountType: AccountType,
     val iconKey: String,
-    val amount: Money,
+    override val amount: Money,
     val memo: String?,
-)
+) : LedgerPostingView
 
 @Immutable
 data class TransactionItem(
-    val id: String,
-    val kind: TransactionKind,
+    override val id: String,
+    override val kind: TransactionKind,
     val occurredAt: Long,
-    val localDate: LocalDate,
+    override val localDate: LocalDate,
     val title: String,
     val subtitle: String,
     val primaryCategoryId: String?,
@@ -103,17 +102,19 @@ data class TransactionItem(
     val displayAmount: Money,
     val isExpenseDisplay: Boolean,
     val isIncomeDisplay: Boolean,
-    val paymentChannel: PaymentChannel,
-    val discount: Money,
+    override val paymentChannel: PaymentChannel,
+    override val discount: Money,
     val payee: String?,
     val note: String?,
     val source: String,
     val linkedTxId: String?,
     val reimburseStatus: ReimburseStatus,
     val excludeFromBudget: Boolean,
-    val excludeFromStats: Boolean,
-    val postings: List<PostingItem>,
-)
+    override val excludeFromStats: Boolean,
+    override val postings: List<PostingItem>,
+) : LedgerTxView {
+    override val epochDay: Long = localDate.toEpochDay()
+}
 
 @Immutable
 data class NetWorthSummary(
@@ -168,21 +169,6 @@ class FolioRepository(private val db: FolioDatabase) {
         return txList.map { it.toItem(accountMap, zoneId) }
     }
 
-    fun buildAnalyticsIndex(accounts: List<AccountModel>, allItems: List<TransactionItem>): AnalyticsIndex {
-        val metas = accounts.map {
-            LedgerAccountMeta(it.id, it.name, it.type, it.subType, it.iconKey, it.balance, it.includeInNetWorth)
-        }
-        val records = allItems.map { item ->
-            LedgerTxRecord(
-                id = item.id, localDate = item.localDate, kind = item.kind,
-                paymentChannel = item.paymentChannel, discount = item.discount,
-                excludeFromStats = item.excludeFromStats,
-                postings = item.postings.map { LedgerPostingRecord(it.accountId, it.accountType, it.amount) },
-            )
-        }
-        return AnalyticsIndex(metas, records)
-    }
-
     fun computeNetWorth(accounts: List<AccountModel>): NetWorthSummary {
         var assets = 0L; var liabilities = 0L; var receivables = 0L
         for (acc in accounts) {
@@ -203,10 +189,18 @@ class FolioRepository(private val db: FolioDatabase) {
         val items = ArrayList<TransactionItem>()
         var totalExpense = 0L; var totalIncome = 0L
         val dailyExp = HashMap<LocalDate, Long>(); val dailyInc = HashMap<LocalDate, Long>()
-        val y = yearMonth.year; val m = yearMonth.monthValue
+        val startDay = yearMonth.atDay(1).toEpochDay()
+        val endDay = yearMonth.atEndOfMonth().toEpochDay()
 
-        for (item in allItems) {
-            if (item.localDate.year != y || item.localDate.monthValue != m) continue
+        // Binary-search first index with epochDay <= endDay on Room's occurred_at DESC list (O(log N), 0 extra space)
+        var lo = 0; var hi = allItems.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (allItems[mid].epochDay > endDay) lo = mid + 1 else hi = mid
+        }
+        for (i in lo until allItems.size) {
+            val item = allItems[i]
+            if (item.epochDay < startDay) break
             items.add(item)
             if (item.excludeFromStats) continue
             for (p in item.postings) {

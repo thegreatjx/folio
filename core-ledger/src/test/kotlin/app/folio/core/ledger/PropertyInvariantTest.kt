@@ -388,7 +388,7 @@ class PropertyInvariantTest {
     }
 
     @Test
-    fun `property - AnalyticsEngine and AnalyticsIndex match exactly and conserve all accounting totals`() {
+    fun `property - AnalyticsEngine sorted-desc binary search matches full scan and conserves all accounting totals`() {
         val rng = Random(202610)
         val accounts = listOf(
             LedgerAccountMeta("a-cash", "Cash", AccountType.ASSET, AccountSubType.CASH, "wallet", Money.ofYuan(10_000), true),
@@ -416,14 +416,21 @@ class PropertyInvariantTest {
                         listOf(LedgerPostingRecord("a-cash", AccountType.ASSET, -amt), LedgerPostingRecord("a-cc", AccountType.LIABILITY, amt)))
                 }
             }
-            val index = AnalyticsIndex(accounts, txs)
+            val sortedDesc = txs.sortedByDescending { it.epochDay }
             val anchor = base.plusDays(rng.nextLong(0, 600))
             val today = LocalDate.of(2026, 6, 15)
 
+            val idx = DailyLedgerIndex.build(accMap.values.toList(), sortedDesc, isSortedDesc = true)
             for (kind in AnalyticsPeriodKind.entries) {
                 val range = AnalyticsEngine.resolveRange(kind, anchor, allDates = txs.map { it.localDate })
-                val direct = AnalyticsEngine.computeReport(kind, range, txs, accMap, today)
-                val indexed = index.computeReportForRange(kind, range, today)
+                val rangeFast = AnalyticsEngine.resolveRangeFromSortedDesc(kind, anchor, null, sortedDesc)
+                val rangeIdx = idx.resolveRange(kind, anchor, null)
+                assertEquals(range, rangeFast)
+                assertEquals(range, rangeIdx)
+                val direct = AnalyticsEngine.computeReport(kind, range, txs, accMap, today, isSortedDesc = false)
+                val binarySearched = AnalyticsEngine.computeReport(kind, range, sortedDesc, accMap, today, isSortedDesc = true)
+                val indexed = idx.computeReport(kind, range, accMap, today)
+                assertEquals(direct, binarySearched)
                 assertEquals(direct, indexed)
                 assertEquals(direct.income - direct.expense, direct.net)
                 assertEquals(direct.expense.minor, direct.dailyTotals.values.sumOf { it.first.minor })
@@ -473,8 +480,12 @@ class PropertyInvariantTest {
                 LedgerAccountMeta("l1", "Card", AccountType.LIABILITY, AccountSubType.CREDIT_CARD, "credit_card", Money(liveL), true),
             )
             val monthsBack = rng.nextInt(2, 18)
-            val direct = AnalyticsEngine.computeNetWorthSeries(accounts, txs, monthsBack, today)
-            val indexed = AnalyticsIndex(accounts, txs).computeNetWorthSeries(monthsBack, today)
+            val sortedDesc = txs.sortedByDescending { it.epochDay }
+            val idx = DailyLedgerIndex.build(accounts, sortedDesc, isSortedDesc = true)
+            val direct = AnalyticsEngine.computeNetWorthSeries(accounts, txs, monthsBack, today, isSortedDesc = false)
+            val fastDesc = AnalyticsEngine.computeNetWorthSeries(accounts, sortedDesc, monthsBack, today, isSortedDesc = true)
+            val indexed = idx.computeNetWorthSeries(monthsBack, today)
+            assertEquals(direct, fastDesc)
             assertEquals(direct, indexed)
 
             // Verify every checkpoint against forward simulation from init balances

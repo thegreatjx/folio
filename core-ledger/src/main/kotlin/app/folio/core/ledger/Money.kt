@@ -16,14 +16,9 @@ value class Money(val minor: Long) : Comparable<Money> {
     operator fun unaryMinus(): Money = Money(Math.negateExact(minor))
     override fun compareTo(other: Money): Int = minor.compareTo(other.minor)
 
-    fun toYuanBigDecimal(): BigDecimal =
-        BigDecimal.valueOf(minor).divide(SCALE_BD, 4, RoundingMode.HALF_UP)
+    fun toYuanBigDecimal(): BigDecimal = BigDecimal.valueOf(minor).divide(SCALE_BD, 4, RoundingMode.HALF_UP)
 
-    fun format(
-        showSign: Boolean = false,
-        symbol: String = "¥",
-        withGrouping: Boolean = true,
-    ): String {
+    fun format(showSign: Boolean = false, symbol: String = "¥", withGrouping: Boolean = true): String {
         if (minor == Long.MIN_VALUE) {
             return if (withGrouping) "-${symbol}922,337,203,685,477.58" else "-${symbol}922337203685477.58"
         }
@@ -44,10 +39,11 @@ value class Money(val minor: Long) : Comparable<Money> {
             while (yuan >= 1000L) {
                 val q = yuan / 1000L
                 val r = (yuan - q * 1000L).toInt()
-                val r2 = r % 100
-                buf[--pos] = DIGIT_ONES[r2]
-                buf[--pos] = DIGIT_TENS[r2]
-                buf[--pos] = ('0'.code + (r / 100)).toChar()
+                val r100 = r / 100
+                val rem2 = r - r100 * 100
+                buf[--pos] = DIGIT_ONES[rem2]
+                buf[--pos] = DIGIT_TENS[rem2]
+                buf[--pos] = ('0'.code + r100).toChar()
                 buf[--pos] = ','
                 yuan = q
             }
@@ -67,16 +63,8 @@ value class Money(val minor: Long) : Comparable<Money> {
             buf[--pos] = ('0'.code + rem).toChar()
         }
 
-        if (symLen == 1) {
-            buf[--pos] = symbol[0]
-        } else if (symLen > 1) {
-            for (i in symLen - 1 downTo 0) buf[--pos] = symbol[i]
-        }
-        if (neg) {
-            buf[--pos] = '-'
-        } else if (showSign && minor > 0L) {
-            buf[--pos] = '+'
-        }
+        for (i in symLen - 1 downTo 0) buf[--pos] = symbol[i]
+        if (neg) buf[--pos] = '-' else if (showSign && minor > 0L) buf[--pos] = '+'
         return String(buf, pos, buf.size - pos)
     }
 
@@ -91,20 +79,18 @@ value class Money(val minor: Long) : Comparable<Money> {
         var pos = buf.size
         if (frac != 0) {
             var digits = 4
-            while (frac % 10 == 0) {
-                frac /= 10
-                digits--
-            }
-            var f = frac
+            while (frac % 10 == 0) { frac /= 10; digits-- }
             repeat(digits) {
-                buf[--pos] = ('0'.code + (f % 10)).toChar()
-                f /= 10
+                val q = frac / 10
+                buf[--pos] = ('0'.code + (frac - q * 10)).toChar()
+                frac = q
             }
             buf[--pos] = '.'
         }
         do {
-            buf[--pos] = ('0'.code + (yuan % 10L).toInt()).toChar()
-            yuan /= 10L
+            val q = yuan / 10L
+            buf[--pos] = ('0'.code + (yuan - q * 10L).toInt()).toChar()
+            yuan = q
         } while (yuan != 0L)
         if (neg) buf[--pos] = '-'
         return String(buf, pos, buf.size - pos)
@@ -113,82 +99,58 @@ value class Money(val minor: Long) : Comparable<Money> {
     companion object {
         const val SCALE: Long = 10_000L
         private val SCALE_BD = BigDecimal.valueOf(SCALE)
+        private val POW10 = longArrayOf(1L, 10L, 100L, 1_000L, 10_000L)
         private val DIGIT_TENS = CharArray(100) { ('0'.code + it / 10).toChar() }
         private val DIGIT_ONES = CharArray(100) { ('0'.code + it % 10).toChar() }
-        private val POW10 = longArrayOf(1L, 10L, 100L, 1_000L, 10_000L)
         val ZERO = Money(0L)
 
         fun ofCents(cents: Long): Money = Money(Math.multiplyExact(cents, 100L))
-
         fun ofYuan(yuan: Long): Money = Money(Math.multiplyExact(yuan, SCALE))
-
         fun ofBigDecimal(value: BigDecimal): Money =
             Money(value.multiply(SCALE_BD).setScale(0, RoundingMode.HALF_UP).longValueExact())
 
         fun parse(raw: String): Money? {
-            val len = raw.length
-            var i = 0
-            while (i < len && raw[i] <= ' ') i++
-            var end = len
+            var i = 0; var end = raw.length
+            while (i < end && raw[i] <= ' ') i++
             while (end > i && raw[end - 1] <= ' ') end--
             if (i >= end) return null
 
-            var neg = false
-            var sawSign = false
-            var intPart = 0L
-            var fracPart = 0L
-            var fracDigits = 0
-            var roundUp = false
-            var sawDot = false
-            var sawDigit = false
-            var fallback = false
-
+            var neg = false; var sawSign = false; var sawDot = false; var sawDigit = false
+            var intPart = 0L; var fracPart = 0L; var fracDigits = 0; var roundUp = false
             var idx = i
             while (idx < end) {
                 val c = raw[idx++]
                 when {
                     c == ',' || c == '¥' || c == '￥' -> continue
                     c == '-' || c == '+' -> {
-                        if (sawSign || sawDigit || sawDot) { fallback = true; break }
-                        sawSign = true
-                        neg = c == '-'
+                        if (sawSign || sawDigit || sawDot) return parseFallback(raw)
+                        sawSign = true; neg = c == '-'
                     }
-                    c == '.' -> {
-                        if (sawDot) return null
-                        sawDot = true
-                    }
+                    c == '.' -> if (sawDot) return null else sawDot = true
                     c in '0'..'9' -> {
                         sawDigit = true
                         val d = (c - '0').toLong()
                         if (!sawDot) {
-                            if (intPart > 92_233_720_368_547L) { fallback = true; break }
+                            if (intPart > 92_233_720_368_547L) return parseFallback(raw)
                             intPart = intPart * 10L + d
                         } else if (fracDigits < 4) {
-                            fracPart = fracPart * 10L + d
-                            fracDigits++
+                            fracPart = fracPart * 10L + d; fracDigits++
                         } else if (fracDigits == 4) {
-                            if (d >= 5L) roundUp = true
-                            fracDigits++
+                            if (d >= 5L) roundUp = true; fracDigits++
                         }
                     }
-                    else -> { fallback = true; break }
+                    else -> return parseFallback(raw)
                 }
             }
-            if (!fallback) {
-                if (!sawDigit) return null
-                val mag = intPart * SCALE + fracPart * POW10[4 - fracDigits] + if (roundUp) 1L else 0L
-                return Money(if (neg) -mag else mag)
-            }
+            if (!sawDigit) return null
+            val mag = intPart * SCALE + fracPart * POW10[4 - fracDigits] + if (roundUp) 1L else 0L
+            return Money(if (neg) -mag else mag)
+        }
 
+        private fun parseFallback(raw: String): Money? {
             val cleaned = raw.trim().replace(",", "").replace("¥", "").replace("￥", "")
             if (cleaned.isEmpty()) return null
-            return try {
-                ofBigDecimal(BigDecimal(cleaned))
-            } catch (_: NumberFormatException) {
-                null
-            } catch (_: ArithmeticException) {
-                null
-            }
+            return try { ofBigDecimal(BigDecimal(cleaned)) } catch (_: Exception) { null }
         }
     }
 }
