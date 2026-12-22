@@ -59,7 +59,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore.preferences)
 
     implementation(platform(libs.androidx.compose.bom))
@@ -78,8 +77,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.phosphor.icon)
-    implementation(libs.vico.compose)
-    implementation(libs.vico.compose.m3)
     implementation(libs.calendar.compose)
 
     testImplementation(libs.junit)

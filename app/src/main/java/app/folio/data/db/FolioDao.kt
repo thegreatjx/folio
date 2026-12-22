@@ -9,12 +9,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface FolioDao {
-
     @Query("SELECT COUNT(*) FROM ledgers WHERE deleted_at IS NULL")
     suspend fun countActiveLedgers(): Int
-
-    @Query("SELECT * FROM ledgers WHERE deleted_at IS NULL ORDER BY sort_order ASC")
-    fun observeLedgers(): Flow<List<LedgerEntity>>
 
     @Query("SELECT * FROM ledgers WHERE deleted_at IS NULL ORDER BY sort_order ASC LIMIT 1")
     suspend fun getPrimaryLedger(): LedgerEntity?
@@ -51,40 +47,12 @@ interface FolioDao {
     )
     suspend fun getAccountBalanceMinor(accountId: String): Long
 
-    @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
-    suspend fun getAccountById(accountId: String): AccountEntity?
-
     @Query("SELECT * FROM accounts WHERE ledger_id = :ledgerId AND sub_type = :subType AND deleted_at IS NULL LIMIT 1")
     suspend fun findAccountBySubType(ledgerId: String, subType: String): AccountEntity?
 
     @Transaction
-    @Query(
-        """
-        SELECT * FROM transactions
-        WHERE ledger_id = :ledgerId AND deleted_at IS NULL
-        ORDER BY occurred_at DESC, id DESC
-        """
-    )
+    @Query("SELECT * FROM transactions WHERE ledger_id = :ledgerId AND deleted_at IS NULL ORDER BY occurred_at DESC, id DESC")
     fun observeAllTransactions(ledgerId: String): Flow<List<TransactionWithPostings>>
-
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM transactions
-        WHERE ledger_id = :ledgerId AND deleted_at IS NULL
-          AND occurred_at >= :startMs AND occurred_at < :endMs
-        ORDER BY occurred_at DESC, id DESC
-        """
-    )
-    fun observeTransactionsInRange(
-        ledgerId: String,
-        startMs: Long,
-        endMs: Long,
-    ): Flow<List<TransactionWithPostings>>
-
-    @Transaction
-    @Query("SELECT * FROM transactions WHERE id = :txId LIMIT 1")
-    suspend fun getTransactionWithPostings(txId: String): TransactionWithPostings?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(tx: TransactionEntity)
@@ -102,6 +70,18 @@ interface FolioDao {
         insertPostings(postings)
     }
 
+    @Transaction
+    suspend fun settleReimbursementAtomic(
+        tx: TransactionEntity,
+        postings: List<PostingEntity>,
+        originalTxId: String,
+        status: String,
+        hlc: String,
+    ) {
+        saveTransaction(tx, postings)
+        updateReimburseStatus(originalTxId, status, hlc)
+    }
+
     @Query("UPDATE transactions SET deleted_at = :deletedAt, updated_hlc = :hlc WHERE id = :txId")
     suspend fun softDeleteTransaction(txId: String, deletedAt: Long, hlc: String)
 
@@ -110,9 +90,6 @@ interface FolioDao {
 
     @Query("UPDATE transactions SET reimburse_status = :status, updated_hlc = :hlc WHERE id = :txId")
     suspend fun updateReimburseStatus(txId: String, status: String, hlc: String)
-
-    @Query("UPDATE accounts SET archived = 1, updated_hlc = :hlc WHERE id = :accountId")
-    suspend fun archiveAccount(accountId: String, hlc: String)
 
     @Query("SELECT * FROM budgets WHERE ledger_id = :ledgerId AND deleted_at IS NULL")
     fun observeBudgets(ledgerId: String): Flow<List<BudgetEntity>>
@@ -123,53 +100,23 @@ interface FolioDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReconciliation(item: ReconciliationEntity)
 
-    @Query("SELECT * FROM reconciliations WHERE account_id = :accountId ORDER BY checked_at DESC LIMIT 1")
-    suspend fun getLatestReconciliation(accountId: String): ReconciliationEntity?
+    @Query("SELECT * FROM ledgers") suspend fun dumpLedgers(): List<LedgerEntity>
+    @Query("SELECT * FROM accounts") suspend fun dumpAccounts(): List<AccountEntity>
+    @Query("SELECT * FROM transactions") suspend fun dumpTransactions(): List<TransactionEntity>
+    @Query("SELECT * FROM postings") suspend fun dumpPostings(): List<PostingEntity>
+    @Query("SELECT * FROM budgets") suspend fun dumpBudgets(): List<BudgetEntity>
+    @Query("SELECT * FROM reconciliations") suspend fun dumpReconciliations(): List<ReconciliationEntity>
 
-    @Query("SELECT * FROM ledgers")
-    suspend fun dumpLedgers(): List<LedgerEntity>
+    @Query("DELETE FROM postings") suspend fun clearPostings()
+    @Query("DELETE FROM transactions") suspend fun clearTransactions()
+    @Query("DELETE FROM budgets") suspend fun clearBudgets()
+    @Query("DELETE FROM reconciliations") suspend fun clearReconciliations()
+    @Query("DELETE FROM accounts") suspend fun clearAccounts()
+    @Query("DELETE FROM ledgers") suspend fun clearLedgers()
 
-    @Query("SELECT * FROM accounts")
-    suspend fun dumpAccounts(): List<AccountEntity>
-
-    @Query("SELECT * FROM transactions")
-    suspend fun dumpTransactions(): List<TransactionEntity>
-
-    @Query("SELECT * FROM postings")
-    suspend fun dumpPostings(): List<PostingEntity>
-
-    @Query("SELECT * FROM budgets")
-    suspend fun dumpBudgets(): List<BudgetEntity>
-
-    @Query("SELECT * FROM reconciliations")
-    suspend fun dumpReconciliations(): List<ReconciliationEntity>
-
-    @Query("DELETE FROM postings")
-    suspend fun clearPostings()
-
-    @Query("DELETE FROM transactions")
-    suspend fun clearTransactions()
-
-    @Query("DELETE FROM budgets")
-    suspend fun clearBudgets()
-
-    @Query("DELETE FROM reconciliations")
-    suspend fun clearReconciliations()
-
-    @Query("DELETE FROM accounts")
-    suspend fun clearAccounts()
-
-    @Query("DELETE FROM ledgers")
-    suspend fun clearLedgers()
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAllTransactions(items: List<TransactionEntity>)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAllBudgets(items: List<BudgetEntity>)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAllReconciliations(items: List<ReconciliationEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAllTransactions(items: List<TransactionEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAllBudgets(items: List<BudgetEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAllReconciliations(items: List<ReconciliationEntity>)
 
     @Transaction
     suspend fun replaceAllData(
@@ -180,17 +127,8 @@ interface FolioDao {
         budgets: List<BudgetEntity>,
         reconciliations: List<ReconciliationEntity>,
     ) {
-        clearPostings()
-        clearTransactions()
-        clearBudgets()
-        clearReconciliations()
-        clearAccounts()
-        clearLedgers()
-        upsertLedgers(ledgers)
-        upsertAccounts(accounts)
-        insertAllTransactions(transactions)
-        insertPostings(postings)
-        insertAllBudgets(budgets)
-        insertAllReconciliations(reconciliations)
+        clearPostings(); clearTransactions(); clearBudgets(); clearReconciliations(); clearAccounts(); clearLedgers()
+        upsertLedgers(ledgers); upsertAccounts(accounts); insertAllTransactions(transactions)
+        insertPostings(postings); insertAllBudgets(budgets); insertAllReconciliations(reconciliations)
     }
 }
