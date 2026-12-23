@@ -3,12 +3,16 @@ package app.folio.data.repo
 import androidx.compose.runtime.Immutable
 import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
+import app.folio.core.ledger.BudgetTxView
+import app.folio.core.ledger.ClosedLoopEngine
 import app.folio.core.ledger.DraftTransaction
+import app.folio.core.ledger.FilterableTxView
 import app.folio.core.ledger.HlcClock
 import app.folio.core.ledger.LedgerAccountView
 import app.folio.core.ledger.LedgerEngine
 import app.folio.core.ledger.LedgerPostingView
 import app.folio.core.ledger.LedgerTxView
+import app.folio.core.ledger.LinkedFlowTxView
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.ReimburseStatus
@@ -107,13 +111,21 @@ data class TransactionItem(
     val payee: String?,
     val note: String?,
     val source: String,
-    val linkedTxId: String?,
-    val reimburseStatus: ReimburseStatus,
-    val excludeFromBudget: Boolean,
+    val externalId: String? = null,
+    override val linkedTxId: String?,
+    override val reimburseStatus: ReimburseStatus,
+    override val excludeFromBudget: Boolean,
     override val excludeFromStats: Boolean,
     override val postings: List<PostingItem>,
-) : LedgerTxView {
+) : BudgetTxView, LinkedFlowTxView, FilterableTxView {
     override val epochDay: Long = localDate.toEpochDay()
+    override val titleText: String get() = title
+    override val subtitleText: String get() = subtitle
+    override val noteText: String? get() = note
+    override val payeeText: String? get() = payee
+    override val primaryCategoryNameText: String? get() = primaryCategoryName
+    override val primaryAccountNameText: String? get() = primaryAccountName
+    override val postingAccountNames: List<String> get() = postings.map { it.accountName }
 }
 
 @Immutable
@@ -256,6 +268,21 @@ class FolioRepository(private val db: FolioDatabase) {
         dao.settleReimbursementAtomic(entity, postings, originalTxId, ReimburseStatus.SETTLED.name, hlc)
     }
 
+    suspend fun settleReimbursementPartial(
+        originalTxId: String, receivableAccountId: String, targetAssetId: String,
+        remainingReceivable: Money, receivedAmount: Money,
+        note: String?, ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+    ): ReimburseStatus {
+        val (draft, nextStatus) = ClosedLoopEngine.reimbursePartialSettle(
+            ledgerId, System.currentTimeMillis(), receivableAccountId, targetAssetId,
+            remainingReceivable, receivedAmount, originalTxId, note,
+        )
+        val hlc = HlcClock.now()
+        val (entity, postings) = toDbEntities(draft, hlc)
+        dao.settleReimbursementAtomic(entity, postings, originalTxId, nextStatus.name, hlc)
+        return nextStatus
+    }
+
     suspend fun reconcileAccount(
         accountId: String, actualBalance: Money,
         note: String? = "余额对账校准", ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
@@ -300,12 +327,14 @@ class FolioRepository(private val db: FolioDatabase) {
 
     suspend fun exportEncryptedBackup(passphrase: String): ByteArray {
         val qeDao = db.quickEntryDao()
+        val p2Dao = db.phase2Dao()
         return EncryptedBackupCodec.encrypt(
             BackupSnapshot(
                 exportedAt = System.currentTimeMillis(), ledgers = dao.dumpLedgers(), accounts = dao.dumpAccounts(),
                 transactions = dao.dumpTransactions(), postings = dao.dumpPostings(),
                 budgets = dao.dumpBudgets(), reconciliations = dao.dumpReconciliations(),
                 categoryRules = qeDao.dumpCategoryRules(), quickTemplates = qeDao.dumpQuickTemplates(),
+                recurringRules = p2Dao.dumpRecurringRules(),
             ),
             passphrase,
         )
@@ -319,6 +348,9 @@ class FolioRepository(private val db: FolioDatabase) {
         qeDao.clearQuickTemplates()
         if (s.categoryRules.isNotEmpty()) qeDao.insertAllCategoryRules(s.categoryRules)
         if (s.quickTemplates.isNotEmpty()) qeDao.upsertQuickTemplates(s.quickTemplates)
+        val p2Dao = db.phase2Dao()
+        p2Dao.clearRecurringRules()
+        if (s.recurringRules.isNotEmpty()) p2Dao.upsertRecurringRules(s.recurringRules)
     }
 
     private fun toDbEntities(draft: DraftTransaction, hlc: String): Pair<TransactionEntity, List<PostingEntity>> {
@@ -428,7 +460,7 @@ private fun TransactionWithPostings.toItem(accountMap: Map<String, AccountModel>
         exp?.accountId ?: inc?.accountId, exp?.accountName ?: inc?.accountName,
         outAcc?.accountId ?: inAcc?.accountId, outAcc?.accountName ?: inAcc?.accountName,
         iconKey, amount, isExp, isInc, channel, Money(transaction.discountMinor),
-        transaction.payee, note, transaction.source, transaction.linkedTxId, reimburse,
+        transaction.payee, note, transaction.source, transaction.externalId, transaction.linkedTxId, reimburse,
         transaction.excludeFromBudget, transaction.excludeFromStats, postingItems,
     )
 }

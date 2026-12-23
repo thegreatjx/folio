@@ -122,6 +122,7 @@ data class BudgetEntity(
     @ColumnInfo(name = "limit_minor") val limitMinor: Long,
     @ColumnInfo(name = "updated_hlc") val updatedHlc: String,
     @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
+    @ColumnInfo(name = "rollover_enabled") val rolloverEnabled: Boolean = false,
 )
 
 @Serializable

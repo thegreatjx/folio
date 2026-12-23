@@ -187,6 +187,8 @@ fun AnalyticsScreen(
         TransactionDetailSheet(
             tx = tx,
             accounts = state.accounts,
+            refundState = state.refundStates[tx.id],
+            reimburseState = state.reimburseStates[tx.id],
             onDismiss = { inspectingTx = null },
             onDelete = { onDeleteTx(tx.id, tx.title); inspectingTx = null },
             onRefund = { amt, accId -> onRefundTx(tx, amt, accId); inspectingTx = null },

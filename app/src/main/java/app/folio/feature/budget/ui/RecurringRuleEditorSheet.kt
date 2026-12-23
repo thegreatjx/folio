@@ -1,0 +1,176 @@
+package app.folio.feature.budget.ui
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import app.folio.core.ledger.Money
+import app.folio.core.ledger.RecurringRuleSpec
+import app.folio.data.repo.AccountModel
+import app.folio.feature.budget.data.SaveRecurringRuleInput
+import app.folio.ui.components.FilterPill
+import app.folio.ui.components.FolioBottomSheet
+import app.folio.ui.components.FolioCard
+import app.folio.ui.components.HairlineDivider
+import app.folio.ui.components.LabeledFieldRow
+import app.folio.ui.components.LabeledSwitchRow
+import app.folio.ui.components.PrimaryActionButton
+import app.folio.ui.theme.FolioSpacing
+import app.folio.ui.theme.LocalFolioColors
+import java.time.YearMonth
+
+@Composable
+fun RecurringRuleEditorSheet(
+    editing: RecurringRuleSpec?,
+    expenseCategories: List<AccountModel>,
+    fundingAccounts: List<AccountModel>,
+    defaultYearMonth: YearMonth,
+    onDismiss: () -> Unit,
+    onSave: (SaveRecurringRuleInput) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
+    var amountText by remember(editing) { mutableStateOf(editing?.amount?.formatPlainInput().orEmpty()) }
+    var categoryId by remember(editing, expenseCategories) {
+        mutableStateOf(editing?.categoryId ?: expenseCategories.firstOrNull()?.id ?: "")
+    }
+    var accountId by remember(editing, fundingAccounts) {
+        mutableStateOf(editing?.accountId ?: fundingAccounts.firstOrNull()?.id ?: "")
+    }
+    var dayText by remember(editing) { mutableStateOf((editing?.dayOfMonth ?: 1).toString()) }
+    var endMonthText by remember(editing) { mutableStateOf(editing?.endYearMonth?.toString().orEmpty()) }
+    var autoPost by remember(editing) { mutableStateOf(editing?.autoPost ?: false) }
+    var enabled by remember(editing) { mutableStateOf(editing?.enabled ?: true) }
+    var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val parsedAmount = Money.parse(amountText)
+    val parsedDay = dayText.toIntOrNull()?.coerceIn(1, 31)
+
+    FolioBottomSheet(onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
+        ) {
+            Text(
+                if (editing == null) "新增周期固定支出" else "编辑周期固定支出",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.inkPrimary,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                LabeledFieldRow("名称", name, { name = it; errorMsg = null }, "如：房租 / 话费 / 手机分期")
+                LabeledFieldRow("金额", amountText, { amountText = it; errorMsg = null }, "0.00", prefix = "¥", numericOnly = true)
+                LabeledFieldRow("扣款日", dayText, { if (it.length <= 2) dayText = it }, "1-31", numericOnly = true)
+                LabeledFieldRow("截止月(选填)", endMonthText, { endMonthText = it; errorMsg = null }, "如 2027-06（分期用）")
+                LabeledFieldRow("备注(选填)", note, { note = it }, "补充说明")
+            }
+
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                Text("快捷扣款日", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary, modifier = Modifier.align(Alignment.CenterVertically))
+                listOf(1, 5, 10, 15, 20, 28).forEach { d ->
+                    FilterPill("${d}日", parsedDay == d, { dayText = d.toString() })
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                Text("归属分类", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                    expenseCategories.forEach { cat ->
+                        FilterPill(cat.name, cat.id == categoryId, { categoryId = cat.id })
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                Text("扣款账户", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                    fundingAccounts.forEach { acc ->
+                        FilterPill(acc.displayName, acc.id == accountId, { accountId = acc.id })
+                    }
+                }
+            }
+
+            FolioCard {
+                LabeledSwitchRow(
+                    title = "到日自动入账",
+                    subtitle = "开启后在扣款日打开应用自动记账",
+                    checked = autoPost,
+                    onCheckedChange = { autoPost = it },
+                )
+                HairlineDivider(startIndent = FolioSpacing.lg)
+                LabeledSwitchRow(
+                    title = "启用此规则",
+                    subtitle = "关闭后不再计入待扣固定支出",
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                )
+            }
+
+            errorMsg?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.danger) }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
+                if (editing != null) {
+                    FilterPill(
+                        label = "删除",
+                        selected = false,
+                        onClick = { onDelete(editing.id); onDismiss() },
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                }
+                PrimaryActionButton(
+                    label = "保存规则",
+                    enabled = name.isNotBlank() && parsedAmount != null && parsedAmount.isPositive && parsedDay != null,
+                    onClick = {
+                        val amt = parsedAmount ?: return@PrimaryActionButton
+                        val day = parsedDay ?: return@PrimaryActionButton
+                        val startYm = editing?.startYearMonth ?: defaultYearMonth
+                        val parsedEnd = if (endMonthText.isBlank()) null else {
+                            runCatching { YearMonth.parse(endMonthText.trim()) }.getOrNull() ?: run {
+                                errorMsg = "截止月份格式请填写 YYYY-MM（如 2027-06）"
+                                return@PrimaryActionButton
+                            }
+                        }
+                        if (parsedEnd != null && parsedEnd.isBefore(startYm)) {
+                            errorMsg = "截止月份不能早于开始月份 $startYm"
+                            return@PrimaryActionButton
+                        }
+                        onSave(
+                            SaveRecurringRuleInput(
+                                id = editing?.id,
+                                name = name.trim(),
+                                amount = amt,
+                                categoryId = categoryId,
+                                accountId = accountId,
+                                dayOfMonth = day,
+                                enabled = enabled,
+                                autoPost = autoPost,
+                                startYearMonth = startYm,
+                                endYearMonth = parsedEnd,
+                                note = note.trim().ifEmpty { null },
+                            ),
+                        )
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(FolioSpacing.md))
+        }
+    }
+}

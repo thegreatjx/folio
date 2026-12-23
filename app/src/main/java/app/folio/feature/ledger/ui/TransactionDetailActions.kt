@@ -1,0 +1,207 @@
+package app.folio.feature.ledger.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import app.folio.core.ledger.LinkedReimburseState
+import app.folio.core.ledger.LinkedRefundState
+import app.folio.core.ledger.Money
+import app.folio.data.repo.AccountModel
+import app.folio.data.repo.TransactionItem
+import app.folio.ui.components.EditorialSegmentedBar
+import app.folio.ui.components.FilterPill
+import app.folio.ui.components.FolioCard
+import app.folio.ui.components.LabeledFieldRow
+import app.folio.ui.theme.FolioRadii
+import app.folio.ui.theme.FolioSpacing
+import app.folio.ui.theme.FolioTabularFeatures
+import app.folio.ui.theme.LocalFolioColors
+
+@Composable
+fun RefundSummaryBanner(refundState: LinkedRefundState) {
+    val colors = LocalFolioColors.current
+    val text = if (refundState.isFullyRefunded) {
+        "已全额退款 ${refundState.refundedAmount.format()} · 净支出 ¥0.00"
+    } else {
+        "原支出 ${refundState.originalAmount.format()} · 已退 ${refundState.refundedAmount.format()} · 净支出 ${refundState.netAmount.format()}"
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = FolioTabularFeatures,
+        ),
+        color = colors.income,
+        modifier = Modifier
+            .clip(RoundedCornerShape(FolioRadii.tag))
+            .background(colors.incomeSoft)
+            .padding(horizontal = FolioSpacing.md, vertical = 5.dp),
+    )
+}
+
+@Composable
+fun ReimburseSummaryBanner(reimburseState: LinkedReimburseState) {
+    val colors = LocalFolioColors.current
+    Text(
+        text = "垫付 ${reimburseState.advancedAmount.format()} · 已回款 ${reimburseState.settledAmount.format()} · 待收 ${reimburseState.remainingReceivable.format()}",
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = FolioTabularFeatures,
+        ),
+        color = if (reimburseState.remainingReceivable.isZero) colors.income else colors.warning,
+        modifier = Modifier
+            .clip(RoundedCornerShape(FolioRadii.tag))
+            .background(if (reimburseState.remainingReceivable.isZero) colors.incomeSoft else colors.warningSoft)
+            .padding(horizontal = FolioSpacing.md, vertical = 5.dp),
+    )
+}
+
+@Composable
+fun RefundActionCard(
+    tx: TransactionItem,
+    refundState: LinkedRefundState?,
+    fundingAccounts: List<AccountModel>,
+    onConfirm: (Money, String, String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    val maxRefundable = refundState?.remainingRefundable ?: tx.displayAmount.absolute
+    var amountInput by remember(tx.id, maxRefundable) { mutableStateOf(maxRefundable.formatPlainInput()) }
+    var refundNote by remember(tx.id) { mutableStateOf("") }
+    var accountId by remember(tx.id, fundingAccounts) {
+        mutableStateOf(tx.primaryAccountId ?: fundingAccounts.firstOrNull()?.id ?: "")
+    }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    FolioCard {
+        Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("记录退款（冲抵原支出）", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                Text(
+                    "可退 ${maxRefundable.format()}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                    color = colors.inkSecondary,
+                )
+            }
+            LabeledFieldRow("退款金额", amountInput, { amountInput = it; err = null }, "0.00", prefix = "¥", numericOnly = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                FilterPill("全额退", false, { amountInput = maxRefundable.formatPlainInput(); err = null })
+                FilterPill("退一半", false, { amountInput = Money(maxRefundable.minor / 2).formatPlainInput(); err = null })
+            }
+            LabeledFieldRow("退款备注", refundNote, { refundNote = it }, "选填，如部分退货")
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                fundingAccounts.forEach { acc ->
+                    FilterPill(acc.displayName, acc.id == accountId, { accountId = acc.id })
+                }
+            }
+            err?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+            Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
+                FilterPill("取消", false, onCancel)
+                Spacer(Modifier.width(FolioSpacing.sm))
+                FilterPill("确认退款", true, {
+                    val m = Money.parse(amountInput)
+                    if (m == null || !m.isPositive) {
+                        err = "请输入大于 0 的退款金额"
+                    } else if (m > maxRefundable) {
+                        err = "退款金额不能超过可退余额 ${maxRefundable.format()}"
+                    } else {
+                        onConfirm(m, accountId, refundNote.trim())
+                    }
+                }, accentColor = colors.accent)
+            }
+        }
+    }
+}
+
+@Composable
+fun ReimburseSettleActionCard(
+    tx: TransactionItem,
+    reimburseState: LinkedReimburseState?,
+    assetAccounts: List<AccountModel>,
+    expenseCategories: List<AccountModel>,
+    onSettleFullWithShortfall: (Money, String, String?) -> Unit,
+    onSettlePartial: (Money, String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    val remaining = reimburseState?.remainingReceivable ?: tx.displayAmount.absolute
+    var amountInput by remember(tx.id, remaining) { mutableStateOf(remaining.formatPlainInput()) }
+    var accountId by remember(assetAccounts) { mutableStateOf(assetAccounts.firstOrNull()?.id ?: "") }
+    var shortfallCatId by remember(expenseCategories) { mutableStateOf(expenseCategories.firstOrNull()?.id ?: "") }
+    var settleModeIdx by remember { mutableIntStateOf(0) } // 0=结清(差额转支出), 1=分次部分回款
+    var err by remember { mutableStateOf<String?>(null) }
+    val parsed = Money.parse(amountInput)
+    val hasShortfall = parsed != null && parsed.isPositive && parsed < remaining
+
+    FolioCard {
+        Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("报销回款核销", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                Text(
+                    "待收 ${remaining.format()}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                    color = colors.inkSecondary,
+                )
+            }
+            LabeledFieldRow("到账金额", amountInput, { amountInput = it; err = null }, "0.00", prefix = "¥", numericOnly = true)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                assetAccounts.forEach { acc ->
+                    FilterPill(acc.displayName, acc.id == accountId, { accountId = acc.id })
+                }
+            }
+            if (hasShortfall) {
+                EditorialSegmentedBar(
+                    options = listOf("结清差额转支出", "保留待报销余额"),
+                    selectedIndex = settleModeIdx,
+                    onSelect = { settleModeIdx = it },
+                )
+                if (settleModeIdx == 0) {
+                    Text("未报销差额 ${(remaining - parsed!!).format()} 计入个人支出：", style = MaterialTheme.typography.labelSmall, color = colors.warning)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                        expenseCategories.take(10).forEach { cat ->
+                            FilterPill(cat.name, cat.id == shortfallCatId, { shortfallCatId = cat.id })
+                        }
+                    }
+                }
+            }
+            err?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+            Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
+                FilterPill("取消", false, onCancel)
+                Spacer(Modifier.width(FolioSpacing.sm))
+                FilterPill("确认核销", true, {
+                    val m = parsed
+                    if (m == null || !m.isPositive) {
+                        err = "请输入大于 0 的到账金额"
+                    } else if (m > remaining) {
+                        err = "到账金额不能超过待收 ${remaining.format()}"
+                    } else if (hasShortfall && settleModeIdx == 1) {
+                        onSettlePartial(m, accountId)
+                    } else {
+                        onSettleFullWithShortfall(m, accountId, shortfallCatId)
+                    }
+                }, accentColor = colors.accent)
+            }
+        }
+    }
+}

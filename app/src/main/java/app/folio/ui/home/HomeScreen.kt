@@ -4,10 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -16,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -24,11 +21,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
+import app.folio.core.ledger.LedgerFilterState
+import app.folio.core.ledger.LinkedReimburseState
+import app.folio.core.ledger.LinkedRefundState
 import app.folio.core.ledger.Money
+import app.folio.core.ledger.RecurringOccurrence
 import app.folio.core.ledger.ReimburseStatus
 import app.folio.core.ledger.TransactionKind
 import app.folio.data.repo.AccountModel
 import app.folio.data.repo.TransactionItem
+import app.folio.feature.budget.ui.HomeBudgetPaceCard
+import app.folio.feature.budget.ui.HomePendingRecurringCard
+import app.folio.feature.ledger.ui.LedgerFilterPanel
+import app.folio.feature.ledger.ui.RefundActionCard
+import app.folio.feature.ledger.ui.RefundSummaryBanner
+import app.folio.feature.ledger.ui.ReimburseSettleActionCard
+import app.folio.feature.ledger.ui.ReimburseSummaryBanner
+import app.folio.feature.ledger.ui.RunningTotalsBar
 import app.folio.ui.FolioUiState
 import app.folio.ui.components.*
 import app.folio.ui.icons.FolioIcons
@@ -53,11 +62,16 @@ fun HomeScreen(
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSearchChange: (String) -> Unit,
+    onFilterChange: (LedgerFilterState) -> Unit,
+    onResetFilter: () -> Unit,
     onOpenCalendar: () -> Unit,
+    onOpenBudgetHub: (Int) -> Unit,
+    onConfirmRecurring: (RecurringOccurrence) -> Unit,
     onOpenQuickAdd: () -> Unit,
     onDeleteTx: (String, String?) -> Unit,
-    onRefundTx: (TransactionItem, Money, String) -> Unit,
+    onRefundTx: (TransactionItem, Money, String, String) -> Unit,
     onSettleReimburse: (TransactionItem, Money, String, String?) -> Unit,
+    onSettleReimbursePartial: (TransactionItem, Money, String) -> Unit,
     onClearHighlight: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
@@ -66,6 +80,7 @@ fun HomeScreen(
     var inspectingTx by remember { mutableStateOf<TransactionItem?>(null) }
     val masked = tempHideOverride ?: state.prefs.hideAmounts
     val today = remember { LocalDate.now() }
+    val filterActive = state.ledgerFilter.isActive
 
     LaunchedEffect(state.lastInsertedTxId) {
         if (state.lastInsertedTxId != null) {
@@ -74,14 +89,9 @@ fun HomeScreen(
         }
     }
 
-    val filteredTransactions = remember(state.monthly.transactions, state.searchQuery) {
-        val q = state.searchQuery.trim()
-        if (q.isEmpty()) state.monthly.transactions else state.monthly.transactions.filter { tx ->
-            tx.title.contains(q, true) || tx.subtitle.contains(q, true) || (tx.note?.contains(q, true) == true)
-        }
-    }
-    val groupedByDate = remember(filteredTransactions) {
-        filteredTransactions.groupBy { it.localDate }.entries.sortedByDescending { it.key }
+    val displayedTransactions = if (filterActive) state.filteredTransactions else state.monthly.transactions
+    val groupedByDate = remember(displayedTransactions) {
+        displayedTransactions.groupBy { it.localDate }.entries.sortedByDescending { it.key }
     }
 
     LazyColumn(
@@ -103,20 +113,29 @@ fun HomeScreen(
                 HeaderIconButton(FolioIcons.Calendar, onOpenCalendar, "账单日历")
                 HeaderIconButton(
                     icon = FolioIcons.Search,
-                    onClick = { showSearch = !showSearch; if (!showSearch) onSearchChange("") },
-                    contentDescription = "搜索账单",
-                    active = showSearch || state.searchQuery.isNotEmpty(),
+                    onClick = { showSearch = !showSearch; if (!showSearch) onResetFilter() },
+                    contentDescription = "搜索与筛选",
+                    active = showSearch || filterActive,
                 )
             }
         }
 
-        if (showSearch) {
-            item(key = "search") {
-                SearchBarBox(state.searchQuery, onSearchChange, "搜索分类、银行卡、商户或备注...")
+        if (showSearch || filterActive) {
+            item(key = "search_and_filter") {
+                Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                    SearchBarBox(state.ledgerFilter.query, onSearchChange, "搜索备注、分类、银行卡或商户...")
+                    LedgerFilterPanel(state.ledgerFilter, state.accounts, onFilterChange, onResetFilter)
+                }
             }
         }
 
-        item(key = "hero") {
+        if (filterActive) {
+            item(key = "running_totals") {
+                RunningTotalsBar(totals = state.runningTotals, masked = masked)
+            }
+        }
+
+        if (!filterActive) item(key = "hero") {
             HeroSurfaceCard {
                 Column(modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -192,54 +211,34 @@ fun HomeScreen(
             }
         }
 
-        val budget = state.monthlyBudget
-        if (budget != null && budget.isPositive) {
-            item(key = "budget_strip") {
-                val warnThreshold = (state.prefs.budgetWarnPercent / 100f).coerceIn(0.5f, 0.95f)
-                val rawRatio = (state.monthly.expense.minor.toDouble() / budget.minor.toDouble()).toFloat()
-                val over = state.monthly.expense > budget
-                val remaining = budget - state.monthly.expense
-                val barColor = when {
-                    over -> colors.danger
-                    rawRatio >= warnThreshold -> lerp(colors.accent, colors.danger, ((rawRatio - warnThreshold) / (1f - warnThreshold)).coerceIn(0f, 1f))
-                    else -> colors.accent
-                }
-                FolioCard {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Text(
-                                "月度预算 ${if (masked) "••••" else budget.format()}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.inkSecondary,
-                            )
-                            Text(
-                                if (over) "已超支 ${if (masked) "••••" else remaining.absolute.format()}"
-                                else "剩余 ${if (masked) "••••" else remaining.format()}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = FolioTabularFeatures,
-                                ),
-                                color = if (over) colors.danger else colors.inkPrimary,
-                            )
-                        }
-                        BudgetProgressPill(progress = rawRatio, fillColor = barColor, height = 8.dp)
-                    }
-                }
+        if (!filterActive) item(key = "budget_strip") {
+            HomeBudgetPaceCard(
+                snapshot = state.budgetSnapshot,
+                masked = masked,
+                onOpenBudgetHub = { onOpenBudgetHub(0) },
+            )
+        }
+
+        if (!filterActive && state.recurringSummary.pending.isNotEmpty()) {
+            item(key = "recurring_pending_card") {
+                HomePendingRecurringCard(
+                    summary = state.recurringSummary,
+                    masked = masked,
+                    onConfirmOne = onConfirmRecurring,
+                    onOpenRecurring = { onOpenBudgetHub(1) },
+                )
             }
         }
 
         if (groupedByDate.isEmpty()) {
             item(key = "empty") {
-                if (state.searchQuery.isNotEmpty()) {
+                if (filterActive) {
                     MinimalEmptyState(
-                        title = "没找到相关账单",
-                        subtitle = "换个关键词或清空筛选再看看",
+                        title = "没找到符合条件的账单",
+                        subtitle = "换个关键词或清空筛选条件再看看",
                         icon = FolioIcons.Search,
-                        actionLabel = "清除筛选",
-                        onAction = { onSearchChange("") },
+                        actionLabel = "重置筛选",
+                        onAction = onResetFilter,
                     )
                 } else {
                     MinimalEmptyState(
@@ -254,7 +253,7 @@ fun HomeScreen(
         } else {
             groupedByDate.forEach { (date, dayItems) ->
                 item(key = "day_$date") {
-                    val (dayExp, dayInc) = state.monthly.dailyTotals[date] ?: (Money.ZERO to Money.ZERO)
+                    val (dayExp, dayInc) = if (filterActive) (Money.ZERO to Money.ZERO) else (state.monthly.dailyTotals[date] ?: (Money.ZERO to Money.ZERO))
                     Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xs),
@@ -286,6 +285,7 @@ fun HomeScreen(
                                         item = item,
                                         masked = masked,
                                         highlighted = item.id == state.lastInsertedTxId,
+                                        refundState = state.refundStates[item.id],
                                         onClick = { inspectingTx = item },
                                         onDelete = { onDeleteTx(item.id, item.title) },
                                     )
@@ -303,10 +303,14 @@ fun HomeScreen(
         TransactionDetailSheet(
             tx = tx,
             accounts = state.accounts,
+            refundState = state.refundStates[tx.id],
+            reimburseState = state.reimburseStates[tx.id],
             onDismiss = { inspectingTx = null },
             onDelete = { onDeleteTx(tx.id, tx.title); inspectingTx = null },
-            onRefund = { amount, accId -> onRefundTx(tx, amount, accId); inspectingTx = null },
+            onRefund = { amount, accId -> onRefundTx(tx, amount, accId, ""); inspectingTx = null },
+            onRefundWithNote = { amount, accId, note -> onRefundTx(tx, amount, accId, note); inspectingTx = null },
             onSettleReimburse = { amt, accId, catId -> onSettleReimburse(tx, amt, accId, catId); inspectingTx = null },
+            onSettleReimbursePartial = { amt, accId -> onSettleReimbursePartial(tx, amt, accId); inspectingTx = null },
         )
     }
 }
@@ -347,6 +351,7 @@ private fun SwipeableTransactionRow(
     item: TransactionItem,
     masked: Boolean,
     highlighted: Boolean,
+    refundState: LinkedRefundState?,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -374,7 +379,7 @@ private fun SwipeableTransactionRow(
             tween(500),
             label = "row_flash",
         )
-        TransactionRow(item, masked, onClick, rowBg)
+        TransactionRow(item, masked, onClick, rowBg, refundState)
     }
 }
 
@@ -384,13 +389,15 @@ fun TransactionRow(
     masked: Boolean,
     onClick: () -> Unit,
     backgroundColor: Color = LocalFolioColors.current.surface,
+    refundState: LinkedRefundState? = null,
 ) {
     val colors = LocalFolioColors.current
     val isTransferOrRepay = item.kind == TransactionKind.TRANSFER || item.kind == TransactionKind.REPAYMENT
     val badgeTint = when {
         item.isIncomeDisplay -> colors.income
         isTransferOrRepay -> colors.transfer
-        item.kind == TransactionKind.REIMBURSE_ADVANCE && item.reimburseStatus == ReimburseStatus.PENDING -> colors.warning
+        item.kind == TransactionKind.REIMBURSE_ADVANCE &&
+            (item.reimburseStatus == ReimburseStatus.PENDING || item.reimburseStatus == ReimburseStatus.PARTIAL) -> colors.warning
         else -> null
     }
     Row(
@@ -412,15 +419,27 @@ fun TransactionRow(
                     color = colors.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                if (item.reimburseStatus == ReimburseStatus.PENDING) {
+                if (item.reimburseStatus == ReimburseStatus.PENDING || item.reimburseStatus == ReimburseStatus.PARTIAL) {
                     Text(
-                        "待报销",
+                        item.reimburseStatus.label,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.warning,
                         modifier = Modifier
                             .clip(RoundedCornerShape(FolioRadii.tag))
                             .background(colors.warningSoft)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                if (refundState != null && !masked) {
+                    Text(
+                        if (refundState.isFullyRefunded) "已全退" else "已退 ${refundState.refundedAmount.format()}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                        color = colors.income,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(FolioRadii.tag))
+                            .background(colors.incomeSoft)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
@@ -467,14 +486,16 @@ fun TransactionDetailSheet(
     onDelete: () -> Unit,
     onRefund: (Money, String) -> Unit,
     onSettleReimburse: (Money, String, String?) -> Unit,
+    refundState: LinkedRefundState? = null,
+    reimburseState: LinkedReimburseState? = null,
+    onRefundWithNote: ((Money, String, String) -> Unit)? = null,
+    onSettleReimbursePartial: ((Money, String) -> Unit)? = null,
 ) {
     val colors = LocalFolioColors.current
     var actionMode by remember { mutableStateOf<String?>(null) }
     var showPostings by remember { mutableStateOf(false) }
     var proAccountingMode by remember { mutableStateOf(false) }
 
-    val defaultRefundAmt = remember(tx) { tx.displayAmount.absolute.formatPlainInput() }
-    var actionAmountInput by remember(tx) { mutableStateOf(defaultRefundAmt) }
     val fundingAccounts = remember(accounts) {
         accounts.filter {
             (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
@@ -483,9 +504,11 @@ fun TransactionDetailSheet(
     }
     val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE } }
     val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE } }
-    var chosenAccountId by remember(tx, fundingAccounts) { mutableStateOf(tx.primaryAccountId ?: fundingAccounts.firstOrNull()?.id ?: "") }
-    var chosenShortfallCatId by remember(expenseCategories) { mutableStateOf(expenseCategories.firstOrNull()?.id ?: "") }
     val timeStr = remember(tx.occurredAt) { Instant.ofEpochMilli(tx.occurredAt).atZone(ZoneId.systemDefault()).format(RECEIPT_TIME_FMT) }
+    val canRefund = tx.kind == TransactionKind.EXPENSE && tx.primaryCategoryId != null && (refundState == null || !refundState.isFullyRefunded)
+    val canSettle = tx.kind == TransactionKind.REIMBURSE_ADVANCE &&
+        (tx.reimburseStatus == ReimburseStatus.PENDING || tx.reimburseStatus == ReimburseStatus.PARTIAL) &&
+        (reimburseState == null || reimburseState.remainingReceivable.isPositive)
 
     FolioBottomSheet(onDismiss) {
         FolioCard(cornerRadius = FolioRadii.hero) {
@@ -507,10 +530,13 @@ fun TransactionDetailSheet(
                     showSign = tx.isIncomeDisplay,
                     masked = false,
                 )
-                if (tx.reimburseStatus != ReimburseStatus.NONE) {
+                refundState?.let { RefundSummaryBanner(it) }
+                if (tx.kind == TransactionKind.REIMBURSE_ADVANCE && reimburseState != null) {
+                    ReimburseSummaryBanner(reimburseState)
+                } else if (tx.reimburseStatus != ReimburseStatus.NONE) {
                     val settled = tx.reimburseStatus == ReimburseStatus.SETTLED
                     Text(
-                        if (settled) "已核销" else "待报销",
+                        tx.reimburseStatus.label,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (settled) colors.income else colors.warning,
                         modifier = Modifier
@@ -534,23 +560,20 @@ fun TransactionDetailSheet(
             }
         }
 
-        if (tx.kind == TransactionKind.REIMBURSE_ADVANCE && tx.reimburseStatus == ReimburseStatus.PENDING) {
+        if (canSettle && actionMode == null) {
+            val remaining = reimburseState?.remainingReceivable ?: tx.displayAmount.absolute
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(FolioRadii.control))
                     .background(colors.accentSoft)
-                    .pressScaleClickable(haptic = FolioHaptic.TICK) {
-                        actionMode = "settle"
-                        actionAmountInput = defaultRefundAmt
-                        chosenAccountId = assetAccounts.firstOrNull()?.id ?: chosenAccountId
-                    }
+                    .pressScaleClickable(haptic = FolioHaptic.TICK) { actionMode = "settle" }
                     .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "待报销 ${tx.displayAmount.absolute.format()} · 点此核销",
+                    "待报销 ${remaining.format()} · 点此核销回款",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onAccentSoft,
                 )
@@ -558,53 +581,34 @@ fun TransactionDetailSheet(
             }
         }
 
-        if (actionMode == "refund" || actionMode == "settle") {
-            FolioCard {
-                Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
-                    Text(
-                        if (actionMode == "refund") "记一笔退款（自动回冲原支出分类）" else "核销报销入账",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkPrimary,
-                    )
-                    LabeledFieldRow(
-                        if (actionMode == "refund") "退款金额" else "实际到账",
-                        actionAmountInput,
-                        { actionAmountInput = it },
-                        "0.00",
-                        prefix = "¥",
-                        numericOnly = true,
-                    )
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
-                        (if (actionMode == "settle") assetAccounts else fundingAccounts).forEach { acc ->
-                            FilterPill(acc.displayName, acc.id == chosenAccountId, { chosenAccountId = acc.id })
-                        }
-                    }
-                    if (actionMode == "settle") {
-                        val parsed = Money.parse(actionAmountInput)
-                        if (parsed != null && parsed < tx.displayAmount.absolute) {
-                            Text("未报销差额将转为个人支出：", style = MaterialTheme.typography.labelSmall, color = colors.warning)
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
-                                expenseCategories.take(8).forEach { cat ->
-                                    FilterPill(cat.name, cat.id == chosenShortfallCatId, { chosenShortfallCatId = cat.id })
-                                }
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
-                        FilterPill("取消", false, { actionMode = null })
-                        Spacer(Modifier.width(FolioSpacing.sm))
-                        FilterPill("确认提交", true, {
-                            val m = Money.parse(actionAmountInput) ?: return@FilterPill
-                            if (actionMode == "refund") onRefund(m, chosenAccountId) else onSettleReimburse(m, chosenAccountId, chosenShortfallCatId)
-                        }, accentColor = colors.accent)
-                    }
-                }
-            }
+        if (actionMode == "refund") {
+            RefundActionCard(
+                tx = tx,
+                refundState = refundState,
+                fundingAccounts = fundingAccounts,
+                onConfirm = { m, accId, note ->
+                    if (onRefundWithNote != null) onRefundWithNote(m, accId, note) else onRefund(m, accId)
+                },
+                onCancel = { actionMode = null },
+            )
+        } else if (actionMode == "settle") {
+            ReimburseSettleActionCard(
+                tx = tx,
+                reimburseState = reimburseState,
+                assetAccounts = assetAccounts,
+                expenseCategories = expenseCategories,
+                onSettleFullWithShortfall = onSettleReimburse,
+                onSettlePartial = { m, accId ->
+                    if (onSettleReimbursePartial != null) onSettleReimbursePartial(m, accId)
+                    else onSettleReimburse(m, accId, expenseCategories.firstOrNull()?.id)
+                },
+                onCancel = { actionMode = null },
+            )
         }
 
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.md)) {
-            if (tx.kind == TransactionKind.EXPENSE && tx.primaryCategoryId != null) {
-                ActionTile("退款", FolioIcons.Refund, { actionMode = "refund"; actionAmountInput = defaultRefundAmt }, Modifier.weight(1f))
+            if (canRefund) {
+                ActionTile("记录退款", FolioIcons.Refund, { actionMode = "refund" }, Modifier.weight(1f))
             }
             ActionTile("删除记录", FolioIcons.Delete, onDelete, Modifier.weight(1f), isDestructive = true)
         }

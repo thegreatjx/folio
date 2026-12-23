@@ -1,95 +1,40 @@
 package app.folio.ui
 
-import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import app.folio.core.ledger.AnalyticsEngine
 import app.folio.core.ledger.AnalyticsPeriodKind
-import app.folio.core.ledger.AnalyticsReport
-import app.folio.core.ledger.DailyLedgerIndex
+import app.folio.core.ledger.ClosedLoopEngine
 import app.folio.core.ledger.DateRange
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.LedgerEngine
+import app.folio.core.ledger.LedgerFilterState
 import app.folio.core.ledger.Money
-import app.folio.core.ledger.NetWorthPoint
-import app.folio.core.ledger.ParserCategoryRule
 import app.folio.core.ledger.PaymentChannel
-import app.folio.data.db.BudgetEntity
+import app.folio.core.ledger.RecurringOccurrence
+import app.folio.core.ledger.ReimburseStatus
 import app.folio.data.db.SeedData
 import app.folio.data.prefs.ComposerMode
 import app.folio.data.prefs.FolioPreferences
 import app.folio.data.prefs.ThemeMode
-import app.folio.data.prefs.UserPrefs
-import app.folio.data.repo.AccountModel
 import app.folio.data.repo.CreateAccountInput
 import app.folio.data.repo.FolioRepository
-import app.folio.data.repo.MonthlySummary
-import app.folio.data.repo.NetWorthSummary
-import app.folio.data.repo.ProfileStats
 import app.folio.data.repo.TransactionItem
+import app.folio.feature.budget.data.BudgetRecurringRepository
+import app.folio.feature.budget.data.SaveRecurringRuleInput
 import app.folio.feature.quickentry.data.QuickEntryRepository
-import app.folio.feature.quickentry.data.QuickTemplateModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 
-@Immutable
-data class UndoEvent(
-    val message: String,
-    val undoTxIds: List<String> = emptyList(),
-    val isDeleteUndo: Boolean = false,
-)
-
-@Immutable
-data class FolioUiState(
-    val selectedMonth: YearMonth = YearMonth.now(),
-    val accounts: List<AccountModel> = emptyList(),
-    val allTransactions: List<TransactionItem> = emptyList(),
-    val netWorth: NetWorthSummary = NetWorthSummary(Money.ZERO, Money.ZERO, Money.ZERO, Money.ZERO),
-    val monthly: MonthlySummary = MonthlySummary(
-        YearMonth.now(), Money.ZERO, Money.ZERO, Money.ZERO, emptyList(), emptyMap(), List(7) { 0f },
-    ),
-    val profileStats: ProfileStats = ProfileStats(),
-    val monthlyBudget: Money? = null,
-    val analyticsPeriodKind: AnalyticsPeriodKind = AnalyticsPeriodKind.MONTH,
-    val analyticsAnchorDate: LocalDate = LocalDate.now(),
-    val analyticsReport: AnalyticsReport? = null,
-    val netWorthSeries: List<NetWorthPoint> = emptyList(),
-    val netWorthMonthsBack: Int = 6,
-    val prefs: UserPrefs = UserPrefs(),
-    val categoryRules: List<ParserCategoryRule> = emptyList(),
-    val quickTemplates: List<QuickTemplateModel> = emptyList(),
-    val searchQuery: String = "",
-    val lastInsertedTxId: String? = null,
-    val toastEvent: UndoEvent? = null,
-)
-
-private class BaseSnapshot(
-    val accounts: List<AccountModel>,
-    val accountMap: Map<String, AccountModel>,
-    val allItems: List<TransactionItem>,
-    val index: DailyLedgerIndex,
-    val netWorth: NetWorthSummary,
-    val budgets: List<BudgetEntity>,
-)
-
-private data class ReportBundle(
-    val kind: AnalyticsPeriodKind,
-    val anchor: LocalDate,
-    val report: AnalyticsReport,
-)
-
 class FolioViewModel(
     private val repo: FolioRepository,
     private val quickEntryRepo: QuickEntryRepository,
+    private val budgetRepo: BudgetRecurringRepository,
     private val preferences: FolioPreferences,
 ) : ViewModel() {
 
@@ -98,87 +43,33 @@ class FolioViewModel(
     private val analyticsAnchorDate = MutableStateFlow(LocalDate.now())
     private val analyticsCustomRange = MutableStateFlow<DateRange?>(null)
     private val netWorthMonthsBack = MutableStateFlow(6)
-    private val searchQuery = MutableStateFlow("")
+    private val ledgerFilter = MutableStateFlow(LedgerFilterState())
     private val toastEvent = MutableStateFlow<UndoEvent?>(null)
     private val lastInsertedTxId = MutableStateFlow<String?>(null)
 
-    private val baseDataFlow = combine(
-        repo.observeAccounts(),
-        repo.observeRawTransactions(),
-        repo.observeBudgets(),
-    ) { accounts, rawTx, budgets ->
-        val allItems = repo.mapTransactions(rawTx, accounts)
-        BaseSnapshot(
-            accounts = accounts,
-            accountMap = accounts.associateBy { it.id },
-            allItems = allItems,
-            index = DailyLedgerIndex.build(accounts, allItems, isSortedDesc = true),
-            netWorth = repo.computeNetWorth(accounts),
-            budgets = budgets,
-        )
-    }.flowOn(Dispatchers.Default)
-
-    // Decoupled derived flows backed by compact per-day DailyLedgerIndex (~17 KB/year, zero tx copies)
-    private val monthlyFlow = combine(selectedMonth, baseDataFlow) { ym, base ->
-        val summary = repo.computeMonthlySummary(ym, base.allItems)
-        val ymStr = ym.toString()
-        val budget = (base.budgets.firstOrNull { it.accountId == null && it.yearMonth == ymStr }
-            ?: base.budgets.firstOrNull { it.accountId == null && it.yearMonth == "DEFAULT" })
-            ?.let { Money(it.limitMinor) }
-        Triple(ym, summary, budget)
-    }.flowOn(Dispatchers.Default)
-
-    private val analyticsReportFlow = combine(
-        analyticsPeriodKind, analyticsAnchorDate, analyticsCustomRange, selectedMonth, baseDataFlow,
-    ) { kind, anchor, custom, ym, base ->
-        val effectiveAnchor = if (kind == AnalyticsPeriodKind.MONTH) ym.atDay(1) else anchor
-        val range = base.index.resolveRange(kind, effectiveAnchor, custom)
-        val report = base.index.computeReport(kind, range, base.accountMap)
-        ReportBundle(kind, effectiveAnchor, report)
-    }.flowOn(Dispatchers.Default)
-
-    private val netWorthSeriesFlow = combine(netWorthMonthsBack, baseDataFlow) { months, base ->
-        months to base.index.computeNetWorthSeries(months)
-    }.flowOn(Dispatchers.Default)
-
-    private val quickEntryFlow = combine(
-        quickEntryRepo.observeCategoryRules(),
-        quickEntryRepo.observeTemplates(),
-    ) { rules, templates -> rules to templates }
-
-    private val transientUiFlow = combine(
-        preferences.prefs, quickEntryFlow, searchQuery, toastEvent, lastInsertedTxId,
-    ) { prefs, (rules, templates), query, toast, lastId -> TransientUi(prefs, rules, templates, query, toast, lastId) }
-
-    val uiState: StateFlow<FolioUiState> = combine(
-        baseDataFlow, monthlyFlow, analyticsReportFlow, netWorthSeriesFlow, transientUiFlow,
-    ) { base, (ym, monthly, budget), reportBundle, (nwMonths, nwSeries), ui ->
-        FolioUiState(
-            selectedMonth = ym,
-            accounts = base.accounts,
-            allTransactions = base.allItems,
-            netWorth = base.netWorth,
-            monthly = monthly,
-            profileStats = ProfileStats(base.index.dayCount, base.allItems.size, monthly.transactions.size),
-            monthlyBudget = budget,
-            analyticsPeriodKind = reportBundle.kind,
-            analyticsAnchorDate = reportBundle.anchor,
-            analyticsReport = reportBundle.report,
-            netWorthSeries = nwSeries,
-            netWorthMonthsBack = nwMonths,
-            prefs = ui.prefs,
-            categoryRules = ui.rules,
-            quickTemplates = ui.templates,
-            searchQuery = ui.query,
-            lastInsertedTxId = ui.lastId,
-            toastEvent = ui.toast,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FolioUiState())
+    val uiState: StateFlow<FolioUiState> = buildFolioUiStateFlow(
+        repo = repo,
+        quickEntryRepo = quickEntryRepo,
+        budgetRepo = budgetRepo,
+        preferences = preferences,
+        selectedMonth = selectedMonth,
+        analyticsPeriodKind = analyticsPeriodKind,
+        analyticsAnchorDate = analyticsAnchorDate,
+        analyticsCustomRange = analyticsCustomRange,
+        netWorthMonthsBack = netWorthMonthsBack,
+        ledgerFilter = ledgerFilter,
+        toastEvent = toastEvent,
+        lastInsertedTxId = lastInsertedTxId,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FolioUiState())
 
     init {
         viewModelScope.launch {
             repo.ensureSeeded()
             quickEntryRepo.ensureDefaultTemplatesSeeded()
+            val autoCount = runCatching { budgetRepo.autoPostDueRecurringRules() }.getOrDefault(0)
+            if (autoCount > 0) {
+                toastEvent.value = UndoEvent("已自动入账 $autoCount 笔到期固定支出")
+            }
         }
     }
 
@@ -216,7 +107,9 @@ class FolioViewModel(
     }
 
     fun setNetWorthMonthsBack(months: Int) { netWorthMonthsBack.value = months.coerceIn(3, 12) }
-    fun setSearchQuery(q: String) { searchQuery.value = q }
+    fun setSearchQuery(q: String) { ledgerFilter.value = ledgerFilter.value.copy(query = q) }
+    fun setLedgerFilter(filter: LedgerFilterState) { ledgerFilter.value = filter }
+    fun resetLedgerFilter() { ledgerFilter.value = LedgerFilterState() }
     fun clearToast() { toastEvent.value = null }
     fun clearHighlight() { lastInsertedTxId.value = null }
 
@@ -264,26 +157,46 @@ class FolioViewModel(
         toastEvent.value = UndoEvent(if (!title.isNullOrBlank()) "已删除「$title」" else "已删除该笔记录", listOf(txId), true)
     }
 
-    fun createRefund(original: TransactionItem, refundAmount: Money, targetAccountId: String) {
+    fun createRefund(original: TransactionItem, refundAmount: Money, targetAccountId: String, refundNote: String = "") {
         val catId = original.primaryCategoryId ?: return
         launchGuarded("退款失败") {
+            val refState = uiState.value.refundStates[original.id]
+            val origAmt = refState?.originalAmount ?: original.displayAmount.absolute
+            val alreadyRefunded = refState?.refundedAmount ?: Money.ZERO
+            val validAmt = ClosedLoopEngine.validateRefundAmount(origAmt, alreadyRefunded, refundAmount)
+            val noteText = refundNote.ifBlank { "退款：${original.title}" }
             val draft = LedgerEngine.refund(
                 SeedData.DEFAULT_LEDGER_ID, System.currentTimeMillis(), targetAccountId, catId,
-                refundAmount, original.id, "退款：${original.title}",
+                validAmt, original.id, noteText,
             )
-            repo.commitDraft(draft)
-            toastEvent.value = UndoEvent("已记入退款，原分类支出已回冲")
+            val id = repo.commitDraft(draft)
+            toastEvent.value = UndoEvent("已记入退款 ${validAmt.format()}，原支出已冲抵", listOf(id))
         }
     }
 
     fun settleReimbursement(original: TransactionItem, settledAmount: Money, targetAssetId: String, shortfallCategoryId: String?) {
-        val recPosting = original.postings.firstOrNull { it.amount.isPositive } ?: return
+        val remState = uiState.value.reimburseStates[original.id]
+        val recAccId = remState?.receivableAccountId ?: original.postings.firstOrNull { it.amount.isPositive }?.accountId ?: return
+        val remaining = remState?.remainingReceivable ?: original.postings.firstOrNull { it.amount.isPositive }?.amount ?: return
         launchGuarded("核销失败") {
             repo.settleReimbursement(
-                original.id, recPosting.accountId, targetAssetId, recPosting.amount,
+                original.id, recAccId, targetAssetId, remaining,
                 settledAmount, shortfallCategoryId, "报销核销：${original.title}",
             )
             toastEvent.value = UndoEvent("报销已核销入账")
+        }
+    }
+
+    fun settleReimbursementPartial(original: TransactionItem, receivedAmount: Money, targetAssetId: String) {
+        val remState = uiState.value.reimburseStates[original.id]
+        val recAccId = remState?.receivableAccountId ?: original.postings.firstOrNull { it.amount.isPositive }?.accountId ?: return
+        val remaining = remState?.remainingReceivable ?: original.postings.firstOrNull { it.amount.isPositive }?.amount ?: return
+        launchGuarded("核销失败") {
+            val status = repo.settleReimbursementPartial(
+                original.id, recAccId, targetAssetId, remaining, receivedAmount, "部分报销：${original.title}",
+            )
+            val msg = if (status == ReimburseStatus.SETTLED) "已全部回款并结清" else "已记录部分报销 ${receivedAmount.format()}"
+            toastEvent.value = UndoEvent(msg)
         }
     }
 
@@ -298,14 +211,41 @@ class FolioViewModel(
         toastEvent.value = UndoEvent("已添加账户「${input.name}」")
     }
 
-    fun saveMonthlyBudget(limit: Money) = launch {
-        repo.saveMonthlyBudget(limit)
-        toastEvent.value = UndoEvent("已更新月度预算")
+    fun saveTotalBudget(limit: Money, rolloverEnabled: Boolean) = launchGuarded("保存预算失败") {
+        budgetRepo.saveTotalBudget(limit, rolloverEnabled)
+        toastEvent.value = UndoEvent("已更新月度总预算")
     }
 
-    fun learnCategoryRule(keyword: String, categoryId: String) = launch {
-        quickEntryRepo.learnCategoryRule(keyword, categoryId)
+    fun saveCategoryBudget(categoryId: String, limit: Money, rolloverEnabled: Boolean) = launchGuarded("保存预算失败") {
+        budgetRepo.saveCategoryBudget(categoryId, limit, rolloverEnabled)
+        toastEvent.value = UndoEvent("已更新分类预算")
     }
+
+    fun deleteCategoryBudget(categoryId: String) = launch {
+        budgetRepo.deleteCategoryBudget(categoryId)
+        toastEvent.value = UndoEvent("已移除分类预算")
+    }
+
+    fun saveRecurringRule(input: SaveRecurringRuleInput) = launchGuarded("保存规则失败") {
+        budgetRepo.saveRecurringRule(input)
+        toastEvent.value = UndoEvent(if (input.id == null) "已添加固定支出「${input.name}」" else "已更新固定支出「${input.name}」")
+    }
+
+    fun deleteRecurringRule(id: String) = launch {
+        budgetRepo.deleteRecurringRule(id)
+        toastEvent.value = UndoEvent("已删除固定支出规则")
+    }
+
+    fun confirmRecurring(occ: RecurringOccurrence) = launchGuarded("入账失败") {
+        val txId = budgetRepo.confirmRecurringOccurrence(occ)
+        if (txId != null) {
+            toastEvent.value = UndoEvent("已入账「${occ.rule.name}」${occ.rule.amount.format()}", listOf(txId))
+        } else {
+            toastEvent.value = UndoEvent("本月该笔固定支出已入账")
+        }
+    }
+
+    fun learnCategoryRule(keyword: String, categoryId: String) = launch { quickEntryRepo.learnCategoryRule(keyword, categoryId) }
 
     fun saveQuickTemplate(label: String, amount: Money, categoryId: String, accountId: String?, existingId: String?) = launchGuarded("保存模板失败") {
         quickEntryRepo.saveTemplate(label, amount, categoryId, accountId, false, existingId)
@@ -333,18 +273,11 @@ class FolioViewModel(
     class Factory(
         private val repo: FolioRepository,
         private val quickEntryRepo: QuickEntryRepository,
+        private val budgetRepo: BudgetRecurringRepository,
         private val preferences: FolioPreferences,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = FolioViewModel(repo, quickEntryRepo, preferences) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            FolioViewModel(repo, quickEntryRepo, budgetRepo, preferences) as T
     }
 }
-
-private data class TransientUi(
-    val prefs: UserPrefs,
-    val rules: List<ParserCategoryRule>,
-    val templates: List<QuickTemplateModel>,
-    val query: String,
-    val toast: UndoEvent?,
-    val lastId: String?,
-)

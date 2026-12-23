@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.folio.feature.budget.ui.BudgetHubOverlay
 import app.folio.ui.FolioUiState
 import app.folio.ui.FolioViewModel
 import app.folio.ui.accounts.AccountsScreen
@@ -69,7 +70,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
         )
         val app = application as FolioApp
-        val vmFactory = FolioViewModel.Factory(app.repository, app.quickEntryRepository, app.preferences)
+        val vmFactory = FolioViewModel.Factory(app.repository, app.quickEntryRepository, app.budgetRecurringRepository, app.preferences)
         setContent {
             val vm: FolioViewModel = viewModel(factory = vmFactory)
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -109,6 +110,7 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
     var currentTab by remember { mutableIntStateOf(0) }
     var mountedTabs by remember { mutableStateOf(setOf(0)) }
     var editorArgs by remember { mutableStateOf<EditorLaunchArgs?>(null) }
+    var budgetHubInitialTab by remember { mutableStateOf<Int?>(null) }
     val showEditor = editorArgs != null
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -145,11 +147,16 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                     onPrevMonth = vm::prevMonth,
                     onNextMonth = vm::nextMonth,
                     onSearchChange = vm::setSearchQuery,
+                    onFilterChange = vm::setLedgerFilter,
+                    onResetFilter = vm::resetLedgerFilter,
                     onOpenCalendar = { vm.setAnalyticsCalendarTab(true); onSelectTab(1) },
+                    onOpenBudgetHub = { tab -> budgetHubInitialTab = tab },
+                    onConfirmRecurring = vm::confirmRecurring,
                     onOpenQuickAdd = openQuickAdd,
                     onDeleteTx = vm::deleteTransaction,
                     onRefundTx = vm::createRefund,
                     onSettleReimburse = vm::settleReimbursement,
+                    onSettleReimbursePartial = vm::settleReimbursementPartial,
                     onClearHighlight = vm::clearHighlight,
                 )
             }
@@ -185,8 +192,7 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                     state = state,
                     onThemeChange = vm::setThemeMode,
                     onToggleHide = vm::toggleHideAmounts,
-                    onSaveBudget = vm::saveMonthlyBudget,
-                    onBudgetWarnPercentChange = vm::setBudgetWarnPercent,
+                    onOpenBudgetHub = { tab -> budgetHubInitialTab = tab },
                     onExportBytes = vm::exportEncryptedBackup,
                     onImportBytes = vm::importEncryptedBackup,
                 )
@@ -216,6 +222,28 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                     shape = RoundedCornerShape(FolioRadii.control),
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = budgetHubInitialTab != null,
+            enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) { it / 5 } + fadeIn(tween(140)),
+            exit = slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { it / 5 } + fadeOut(tween(110)),
+        ) {
+            BudgetHubOverlay(
+                selectedMonth = state.selectedMonth,
+                initialTab = budgetHubInitialTab ?: 0,
+                snapshot = state.budgetSnapshot,
+                recurringSummary = state.recurringSummary,
+                accounts = state.accounts,
+                masked = state.prefs.hideAmounts,
+                onDismiss = { budgetHubInitialTab = null },
+                onSaveTotalBudget = vm::saveTotalBudget,
+                onSaveCategoryBudget = vm::saveCategoryBudget,
+                onDeleteCategoryBudget = vm::deleteCategoryBudget,
+                onSaveRecurringRule = vm::saveRecurringRule,
+                onDeleteRecurringRule = vm::deleteRecurringRule,
+                onConfirmRecurring = vm::confirmRecurring,
+            )
         }
 
         AnimatedVisibility(

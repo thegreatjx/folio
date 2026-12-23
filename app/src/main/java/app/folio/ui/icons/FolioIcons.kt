@@ -36,6 +36,9 @@ object FolioIcons {
     val Sparkle: ImageVector = R.Sparkle
     val Grid: ImageVector = R.SquaresFour
     val CreditCard: ImageVector = R.CreditCard
+    val Repeat: ImageVector = R.Repeat
+    val CheckCircle: ImageVector = R.CheckCircle
+    val Receipt: ImageVector = R.Receipt
 
     private val keyMap: Map<String, ImageVector> = mapOf(
         "bank" to R.Bank, "chat_circle" to R.ChatCircle, "wallet" to R.Wallet, "money" to R.Money,
