@@ -71,6 +71,19 @@ interface FolioDao {
     }
 
     @Transaction
+    suspend fun saveTransactionsBatch(items: List<Pair<TransactionEntity, List<PostingEntity>>>) {
+        if (items.isEmpty()) return
+        for ((tx, postings) in items) {
+            insertTransaction(tx)
+            deletePostingsForTransaction(tx.id)
+            insertPostings(postings)
+        }
+    }
+
+    @Query("SELECT external_id FROM transactions WHERE ledger_id = :ledgerId AND deleted_at IS NULL AND external_id IS NOT NULL")
+    suspend fun getAllExternalIds(ledgerId: String): List<String>
+
+    @Transaction
     suspend fun settleReimbursementAtomic(
         tx: TransactionEntity,
         postings: List<PostingEntity>,

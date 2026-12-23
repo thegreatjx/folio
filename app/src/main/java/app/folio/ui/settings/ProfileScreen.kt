@@ -1,6 +1,7 @@
 package app.folio.ui.settings
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,11 +18,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.folio.core.ledger.ai.AiConfig
+import app.folio.core.ledger.ai.AiConnectionResult
 import app.folio.data.prefs.ThemeMode
+import app.folio.feature.ai.data.AiStoredState
+import app.folio.feature.ai.ui.AiSettingsCard
+import app.folio.feature.sync.data.CloudSyncStoredState
+import app.folio.feature.sync.ui.CloudSyncCard
+import app.folio.feature.transfer.ui.DataTransferCard
 import app.folio.ui.FolioUiState
 import app.folio.ui.components.*
 import app.folio.ui.icons.FolioIcons
@@ -39,24 +46,76 @@ import java.time.LocalDate
 @Composable
 fun ProfileScreen(
     state: FolioUiState,
+    cloudSyncState: CloudSyncStoredState,
+    aiState: AiStoredState,
     onThemeChange: (ThemeMode) -> Unit,
     onToggleHide: () -> Unit,
     onOpenBudgetHub: (Int) -> Unit,
-    onExportBytes: suspend (String) -> ByteArray,
-    onImportBytes: suspend (ByteArray, String) -> Unit,
+    onOpenCloudSync: () -> Unit,
+    onQuickCloudBackup: () -> Unit,
+    onSaveAiConfig: (AiConfig) -> Unit,
+    onTestAiConnection: suspend (AiConfig) -> AiConnectionResult,
+    onExportPlainCsv: suspend () -> ByteArray,
+    onExportPlainJson: suspend () -> ByteArray,
+    onStartBillImport: (fileName: String, bytes: ByteArray) -> Unit,
+    onExportEncrypted: suspend (String) -> ByteArray,
+    onImportEncrypted: suspend (ByteArray, String) -> Unit,
 ) {
     val colors = LocalFolioColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var passphrase by remember { mutableStateOf("") }
+    var pendingPassphrase by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+    val exportCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val encrypted = withContext(Dispatchers.IO) { onExportBytes(passphrase) }
+                val bytes = withContext(Dispatchers.IO) { onExportPlainCsv() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("无法写入目标文件")
+                }
+            }.onSuccess { isError = false; statusText = "已导出明文 CSV（UTF-8 BOM，Excel 可直接打开）" }
+                .onFailure { isError = true; statusText = it.message ?: "导出 CSV 失败" }
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) { onExportPlainJson() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("无法写入目标文件")
+                }
+            }.onSuccess { isError = false; statusText = "已导出明文 JSON 快照" }
+                .onFailure { isError = true; statusText = it.message ?: "导出 JSON 失败" }
+        }
+    }
+
+    val importBillLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val fileName = withContext(Dispatchers.IO) { queryDisplayName(context, uri) }
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取所选文件")
+                }
+                fileName to bytes
+            }.onSuccess { (name, bytes) ->
+                isError = false
+                statusText = null
+                onStartBillImport(name, bytes)
+            }.onFailure { isError = true; statusText = it.message ?: "读取文件失败" }
+        }
+    }
+
+    val exportEncLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val encrypted = withContext(Dispatchers.IO) { onExportEncrypted(pendingPassphrase) }
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { it.write(encrypted) } ?: error("无法写入目标文件")
                 }
@@ -65,14 +124,14 @@ fun ProfileScreen(
         }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val importEncLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取备份文件")
                 }
-                withContext(Dispatchers.IO) { onImportBytes(bytes, passphrase) }
+                withContext(Dispatchers.IO) { onImportEncrypted(bytes, pendingPassphrase) }
             }.onSuccess { isError = false; statusText = "备份验证通过，全部账目已恢复" }
                 .onFailure { isError = true; statusText = it.message ?: "恢复失败，请检查密码" }
         }
@@ -191,67 +250,38 @@ fun ProfileScreen(
             }
         }
 
-        item(key = "backup") {
-            FolioCard {
-                Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.md)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                        Icon(FolioIcons.Lock, null, Modifier.size(19.dp), colors.accent)
-                        Text("本地加密备份（AES-256-GCM）", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
-                    }
-                    Text(
-                        "数据仅存于本机 SQLite 数据库。导出文件经端到端加密（后缀 .jzb），可存入任意网盘；密码丢失无法找回。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkSecondary,
-                    )
-                    PlaceholderTextField(
-                        value = passphrase,
-                        onValueChange = { passphrase = it },
-                        placeholder = "输入加密/解密密码（至少 6 位）",
-                        textStyle = MaterialTheme.typography.bodyLarge,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(FolioRadii.control))
-                            .background(colors.surfaceSubtle)
-                            .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
-                    )
-                    val ready = passphrase.length >= 6
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.md)) {
-                        PrimaryActionButton(
-                            label = "加密导出",
-                            enabled = ready,
-                            icon = FolioIcons.Export,
-                            height = 46.dp,
-                            cornerRadius = FolioRadii.control,
-                            onClick = { exportLauncher.launch("shili_backup_${LocalDate.now()}.jzb") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(FolioRadii.control))
-                                .background(colors.surfaceSubtle)
-                                .pressScaleClickable(enabled = ready, pressedScale = 0.965f, haptic = FolioHaptic.TICK) {
-                                    importLauncher.launch(arrayOf("*/*"))
-                                },
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(FolioIcons.Import, null, Modifier.size(16.dp), if (ready) colors.inkPrimary else colors.inkTertiary)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "解密恢复",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (ready) colors.inkPrimary else colors.inkTertiary,
-                            )
-                        }
-                    }
-                    statusText?.let {
-                        Text(it, style = MaterialTheme.typography.labelMedium, color = if (isError) colors.danger else colors.income)
-                    }
-                }
-            }
+        item(key = "cloud_sync") {
+            CloudSyncCard(
+                syncState = cloudSyncState,
+                onOpenSettings = onOpenCloudSync,
+                onBackupNow = onQuickCloudBackup,
+            )
+        }
+
+        item(key = "ai_settings") {
+            AiSettingsCard(
+                aiState = aiState,
+                onSaveConfig = onSaveAiConfig,
+                onTestConnection = onTestAiConnection,
+            )
+        }
+
+        item(key = "transfer") {
+            DataTransferCard(
+                statusText = statusText,
+                isError = isError,
+                onExportCsv = { exportCsvLauncher.launch("shili_bills_${LocalDate.now()}.csv") },
+                onExportJson = { exportJsonLauncher.launch("shili_snapshot_${LocalDate.now()}.json") },
+                onPickImportFile = { importBillLauncher.launch(arrayOf("*/*")) },
+                onExportEncrypted = { pwd ->
+                    pendingPassphrase = pwd
+                    exportEncLauncher.launch("shili_backup_${LocalDate.now()}.jzb")
+                },
+                onImportEncrypted = { pwd ->
+                    pendingPassphrase = pwd
+                    importEncLauncher.launch(arrayOf("*/*"))
+                },
+            )
         }
 
         item(key = "footer") {
@@ -264,6 +294,16 @@ fun ProfileScreen(
             )
         }
     }
+}
+
+private fun queryDisplayName(context: android.content.Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "bill_import"
 }
 
 @Composable

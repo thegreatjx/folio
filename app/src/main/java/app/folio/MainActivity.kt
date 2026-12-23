@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.folio.core.ledger.ai.AiParseResult
+import app.folio.feature.ai.ui.AiDraftConfirmOverlay
 import app.folio.feature.budget.ui.BudgetHubOverlay
+import app.folio.feature.sync.ui.CloudSyncOverlay
+import app.folio.feature.transfer.ui.BillImportOverlay
+import app.folio.feature.transfer.ui.BillImportOverlayState
 import app.folio.ui.FolioUiState
 import app.folio.ui.FolioViewModel
 import app.folio.ui.accounts.AccountsScreen
@@ -59,7 +65,10 @@ import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTheme
 import app.folio.ui.theme.LocalFolioColors
 import app.folio.ui.theme.resolveIsDarkTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
@@ -70,7 +79,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
         )
         val app = application as FolioApp
-        val vmFactory = FolioViewModel.Factory(app.repository, app.quickEntryRepository, app.budgetRecurringRepository, app.preferences)
+        val vmFactory = FolioViewModel.Factory(
+            app.repository, app.quickEntryRepository, app.budgetRecurringRepository,
+            app.billTransferRepository, app.cloudSyncRepository, app.aiQuickEntryRepository, app.preferences,
+        )
         setContent {
             val vm: FolioViewModel = viewModel(factory = vmFactory)
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -111,8 +123,24 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
     var mountedTabs by remember { mutableStateOf(setOf(0)) }
     var editorArgs by remember { mutableStateOf<EditorLaunchArgs?>(null) }
     var budgetHubInitialTab by remember { mutableStateOf<Int?>(null) }
+    var showCloudSync by remember { mutableStateOf(false) }
+    var importOverlay by remember { mutableStateOf<BillImportOverlayState?>(null) }
+    var aiDraftResult by remember { mutableStateOf<AiParseResult?>(null) }
+    val cloudSyncState by vm.cloudSyncState.collectAsStateWithLifecycle()
+    val aiState by vm.aiState.collectAsStateWithLifecycle()
+    var pendingImportFile by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     val showEditor = editorArgs != null
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val runBillParse: (String, ByteArray, String?) -> Unit = { name, bytes, pwd ->
+        pendingImportFile = name to bytes
+        importOverlay = BillImportOverlayState.Loading("正在解析「$name」…")
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { vm.inspectImportFile(name, bytes, pwd) }
+            importOverlay = BillImportOverlayState.Result(res)
+        }
+    }
 
     LaunchedEffect(Unit) {
         delay(260L); mountedTabs = mountedTabs + 2
@@ -175,6 +203,8 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                     onDeleteTx = vm::deleteTransaction,
                     onRefundTx = vm::createRefund,
                     onSettleReimburse = vm::settleReimbursement,
+                    onBuildSummary = vm::buildMarkdownReviewSummary,
+                    onShowNotice = vm::showNotice,
                 )
             }
             if (2 in mountedTabs) KeepAliveTabLayer(currentTab == 2) {
@@ -190,11 +220,20 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
             if (3 in mountedTabs) KeepAliveTabLayer(currentTab == 3) {
                 ProfileScreen(
                     state = state,
+                    cloudSyncState = cloudSyncState,
+                    aiState = aiState,
                     onThemeChange = vm::setThemeMode,
                     onToggleHide = vm::toggleHideAmounts,
                     onOpenBudgetHub = { tab -> budgetHubInitialTab = tab },
-                    onExportBytes = vm::exportEncryptedBackup,
-                    onImportBytes = vm::importEncryptedBackup,
+                    onOpenCloudSync = { showCloudSync = true },
+                    onQuickCloudBackup = { vm.triggerCloudBackup() },
+                    onSaveAiConfig = vm::saveAiConfig,
+                    onTestAiConnection = vm::testAiConnection,
+                    onExportPlainCsv = vm::exportPlainCsv,
+                    onExportPlainJson = vm::exportPlainJson,
+                    onStartBillImport = { name, bytes -> runBillParse(name, bytes, null) },
+                    onExportEncrypted = vm::exportEncryptedBackup,
+                    onImportEncrypted = vm::importEncryptedBackup,
                 )
             }
 
@@ -220,6 +259,54 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                     contentColor = colors.canvas,
                     actionColor = colors.accent,
                     shape = RoundedCornerShape(FolioRadii.control),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showCloudSync,
+            enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) { it / 5 } + fadeIn(tween(140)),
+            exit = slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { it / 5 } + fadeOut(tween(110)),
+        ) {
+            CloudSyncOverlay(
+                syncState = cloudSyncState,
+                onDismiss = { showCloudSync = false },
+                onSaveConfig = vm::saveCloudSyncConfig,
+                onTestConnection = vm::testCloudConnection,
+                onBackupNow = vm::runCloudBackup,
+                onRestoreLatest = vm::restoreFromCloud,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = importOverlay != null,
+            enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) { it / 5 } + fadeIn(tween(140)),
+            exit = slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { it / 5 } + fadeOut(tween(110)),
+        ) {
+            importOverlay?.let { ov ->
+                BillImportOverlay(
+                    overlayState = ov,
+                    accounts = state.accounts,
+                    onDismiss = { importOverlay = null; pendingImportFile = null },
+                    onRetryPick = { importOverlay = null; pendingImportFile = null },
+                    onSubmitZipPassword = { pwd ->
+                        pendingImportFile?.let { (name, bytes) -> runBillParse(name, bytes, pwd) }
+                    },
+                    onConfirmMapping = { needs, mapping ->
+                        importOverlay = BillImportOverlayState.Loading("正在生成导入预览…")
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { vm.applyColumnMapping(needs.fileName, needs.table, mapping) }
+                            importOverlay = BillImportOverlayState.Result(res)
+                        }
+                    },
+                    onConfirmImport = { ready, skipDup ->
+                        importOverlay = BillImportOverlayState.Loading("正在写入复式账本…")
+                        scope.launch {
+                            withContext(Dispatchers.IO) { vm.commitImportedRows(ready.rows, skipDup) }
+                            importOverlay = null
+                            pendingImportFile = null
+                        }
+                    },
                 )
             }
         }
@@ -263,6 +350,9 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                 initialSpecialAction = args.specialAction,
                 initialAccountOverride = args.accountOverride,
                 initialDateOverride = args.dateOverride,
+                aiEnabled = aiState.config.isActive,
+                onParseWithAi = vm::parseLongTextWithAi,
+                onAiDraftsReady = { result -> aiDraftResult = result },
                 onModeChanged = vm::setComposerMode,
                 onLearnCategoryRule = vm::learnCategoryRule,
                 onSaveTemplate = vm::saveQuickTemplate,
@@ -273,6 +363,27 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
                     if (closeAfter) editorArgs = null
                 },
             )
+        }
+
+        AnimatedVisibility(
+            visible = aiDraftResult != null,
+            enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) { it / 5 } + fadeIn(tween(140)),
+            exit = slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { it / 5 } + fadeOut(tween(110)),
+        ) {
+            aiDraftResult?.let { result ->
+                AiDraftConfirmOverlay(
+                    parseResult = result,
+                    accounts = state.accounts,
+                    onFindRefundCandidates = vm::findRefundCandidates,
+                    onLearnCategoryRule = vm::learnCategoryRule,
+                    onDismiss = { aiDraftResult = null },
+                    onCommitAll = { drafts ->
+                        vm.commitAiDrafts(drafts)
+                        aiDraftResult = null
+                        editorArgs = null
+                    },
+                )
+            }
         }
     }
 }

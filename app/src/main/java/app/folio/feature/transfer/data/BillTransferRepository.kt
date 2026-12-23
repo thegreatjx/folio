@@ -1,0 +1,230 @@
+package app.folio.feature.transfer.data
+
+import app.folio.core.ledger.AccountType
+import app.folio.core.ledger.DraftTransaction
+import app.folio.core.ledger.HlcClock
+import app.folio.core.ledger.LedgerEngine
+import app.folio.core.ledger.Money
+import app.folio.core.ledger.ParserAccountHint
+import app.folio.core.ledger.ParserCategoryHint
+import app.folio.core.ledger.ParserCategoryRule
+import app.folio.core.ledger.PaymentChannel
+import app.folio.core.ledger.TransactionKind
+import app.folio.core.ledger.transfer.BillColumnMapping
+import app.folio.core.ledger.transfer.BillDateAndMoneyParser
+import app.folio.core.ledger.transfer.BillImportContext
+import app.folio.core.ledger.transfer.BillImportParser
+import app.folio.core.ledger.transfer.BillImportResult
+import app.folio.core.ledger.transfer.CsvCodec
+import app.folio.core.ledger.transfer.DefaultBillImportParser
+import app.folio.core.ledger.transfer.ExportCsvRow
+import app.folio.core.ledger.transfer.ImportedTxDirection
+import app.folio.core.ledger.transfer.ParsedImportRow
+import app.folio.core.ledger.transfer.RawBillTable
+import app.folio.data.backup.BackupSnapshot
+import app.folio.data.db.FolioDatabase
+import app.folio.data.db.PostingEntity
+import app.folio.data.db.SeedData
+import app.folio.data.db.TransactionEntity
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.time.ZoneId
+
+class BillTransferRepository(
+    private val db: FolioDatabase,
+    private val parser: BillImportParser = DefaultBillImportParser(AndroidXmlPullReader()),
+    private val zoneId: ZoneId = ZoneId.systemDefault(),
+) {
+    private val dao = db.dao()
+    private val plainJson = Json { prettyPrint = true; encodeDefaults = true; ignoreUnknownKeys = true }
+
+    suspend fun exportPlainCsv(ledgerId: String = SeedData.DEFAULT_LEDGER_ID): ByteArray {
+        val accounts = dao.dumpAccounts().filter { it.ledgerId == ledgerId && it.deletedAt == null }.associateBy { it.id }
+        val txs = dao.dumpTransactions()
+            .filter { it.ledgerId == ledgerId && it.deletedAt == null }
+            .sortedByDescending { it.occurredAt }
+        val postingsByTx = dao.dumpPostings().groupBy { it.transactionId }
+
+        val rows = txs.map { tx ->
+            val kind = runCatching { TransactionKind.valueOf(tx.txKind) }.getOrDefault(TransactionKind.EXPENSE)
+            val channel = runCatching { PaymentChannel.valueOf(tx.paymentChannel) }.getOrDefault(PaymentChannel.NONE)
+            val ps = postingsByTx[tx.id].orEmpty()
+            val expP = ps.firstOrNull { accounts[it.accountId]?.accountType == AccountType.EXPENSE.name }
+            val incP = ps.firstOrNull { accounts[it.accountId]?.accountType == AccountType.INCOME.name }
+            val outP = ps.firstOrNull {
+                val t = accounts[it.accountId]?.accountType
+                (t == AccountType.ASSET.name || t == AccountType.LIABILITY.name) && it.amountMinor < 0L
+            }
+            val inP = ps.firstOrNull {
+                val t = accounts[it.accountId]?.accountType
+                (t == AccountType.ASSET.name || t == AccountType.LIABILITY.name) && it.amountMinor > 0L
+            }
+            val amountMinor = when (kind) {
+                TransactionKind.EXPENSE, TransactionKind.AA_SPLIT -> kotlin.math.abs(expP?.amountMinor ?: outP?.amountMinor ?: 0L)
+                TransactionKind.INCOME -> kotlin.math.abs(incP?.amountMinor ?: inP?.amountMinor ?: 0L)
+                TransactionKind.REFUND -> kotlin.math.abs(inP?.amountMinor ?: expP?.amountMinor ?: 0L)
+                else -> kotlin.math.abs(outP?.amountMinor ?: inP?.amountMinor ?: 0L)
+            }
+            val categoryName = expP?.let { accounts[it.accountId]?.name } ?: incP?.let { accounts[it.accountId]?.name }.orEmpty()
+            val fromName = outP?.let { accounts[it.accountId]?.name } ?: inP?.let { accounts[it.accountId]?.name }.orEmpty()
+            val toName = if (kind == TransactionKind.TRANSFER || kind == TransactionKind.REPAYMENT) {
+                inP?.let { accounts[it.accountId]?.name }.orEmpty()
+            } else ""
+
+            ExportCsvRow(
+                dateTime = BillDateAndMoneyParser.formatExportDateTime(tx.occurredAt, zoneId),
+                kindLabel = kind.label,
+                amount = Money(amountMinor).format(showSign = false, symbol = "", withGrouping = false),
+                category = categoryName,
+                account = fromName,
+                toAccount = toName,
+                payee = tx.payee.orEmpty(),
+                note = tx.note.orEmpty(),
+                channel = if (channel == PaymentChannel.NONE) "" else channel.label,
+                externalId = tx.externalId ?: tx.id,
+            )
+        }
+        return CsvCodec.encodeExportCsv(rows)
+    }
+
+    suspend fun exportPlainJson(): ByteArray {
+        val qeDao = db.quickEntryDao()
+        val p2Dao = db.phase2Dao()
+        val snapshot = BackupSnapshot(
+            exportedAt = System.currentTimeMillis(),
+            ledgers = dao.dumpLedgers(),
+            accounts = dao.dumpAccounts(),
+            transactions = dao.dumpTransactions(),
+            postings = dao.dumpPostings(),
+            budgets = dao.dumpBudgets(),
+            reconciliations = dao.dumpReconciliations(),
+            categoryRules = qeDao.dumpCategoryRules(),
+            quickTemplates = qeDao.dumpQuickTemplates(),
+            recurringRules = p2Dao.dumpRecurringRules(),
+        )
+        return plainJson.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
+    }
+
+    suspend fun inspectImportFile(
+        fileName: String,
+        bytes: ByteArray,
+        password: String?,
+        defaultAccountId: String?,
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+    ): BillImportResult {
+        val ctx = buildImportContext(ledgerId, defaultAccountId)
+        return parser.inspectAndParse(fileName, bytes, password, ctx)
+    }
+
+    suspend fun applyColumnMapping(
+        fileName: String,
+        table: RawBillTable,
+        mapping: BillColumnMapping,
+        defaultAccountId: String?,
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+    ): BillImportResult {
+        val ctx = buildImportContext(ledgerId, defaultAccountId)
+        return parser.parseWithMapping(fileName, table, mapping, ctx)
+    }
+
+    suspend fun commitImportedRows(
+        rows: List<ParsedImportRow>,
+        defaultAccountId: String?,
+        skipDuplicates: Boolean = true,
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+    ): Int {
+        val ctx = buildImportContext(ledgerId, defaultAccountId)
+        val drafts = DefaultBillImportParser.buildDrafts(rows, ctx, skipDuplicates)
+        if (drafts.isEmpty()) return 0
+        val hlc = HlcClock.now()
+        val batch = drafts.map { toDbEntities(it, hlc) }
+        dao.saveTransactionsBatch(batch)
+        return batch.size
+    }
+
+    private suspend fun buildImportContext(ledgerId: String, defaultAccountId: String?): BillImportContext {
+        val activeAccounts = dao.dumpAccounts().filter { it.ledgerId == ledgerId && it.deletedAt == null && !it.archived }
+        val accountHints = activeAccounts
+            .filter { it.accountType == AccountType.ASSET.name || it.accountType == AccountType.LIABILITY.name }
+            .map {
+                ParserAccountHint(
+                    id = it.id,
+                    name = it.name,
+                    bankName = it.bankName,
+                    cardLast4 = it.cardLast4,
+                    isLiability = it.accountType == AccountType.LIABILITY.name,
+                )
+            }
+        val categoryHints = activeAccounts
+            .filter { it.accountType == AccountType.EXPENSE.name || it.accountType == AccountType.INCOME.name }
+            .map { ParserCategoryHint(it.id, it.name, it.accountType == AccountType.INCOME.name) }
+        val rules = db.quickEntryDao().dumpCategoryRules().map {
+            ParserCategoryRule(it.keyword, it.categoryId, it.hitCount)
+        }
+        val existingIds = dao.getAllExternalIds(ledgerId).toMutableSet()
+        val activeTxs = dao.dumpTransactions().filter { it.ledgerId == ledgerId && it.deletedAt == null }
+        val postingsByTx = dao.dumpPostings().groupBy { it.transactionId }
+        val accountTypeMap = activeAccounts.associate { it.id to it.accountType }
+        val existingFps = HashSet<String>(activeTxs.size)
+        for (tx in activeTxs) {
+            existingIds.add(tx.id)
+            val kind = runCatching { TransactionKind.valueOf(tx.txKind) }.getOrNull() ?: continue
+            val dir = when (kind) {
+                TransactionKind.EXPENSE, TransactionKind.AA_SPLIT -> ImportedTxDirection.EXPENSE
+                TransactionKind.INCOME -> ImportedTxDirection.INCOME
+                TransactionKind.REFUND -> ImportedTxDirection.REFUND
+                TransactionKind.TRANSFER, TransactionKind.REPAYMENT -> ImportedTxDirection.TRANSFER
+                else -> continue
+            }
+            val ps = postingsByTx[tx.id].orEmpty()
+            val expMinor = ps.firstOrNull { accountTypeMap[it.accountId] == AccountType.EXPENSE.name }?.amountMinor
+            val incMinor = ps.firstOrNull { accountTypeMap[it.accountId] == AccountType.INCOME.name }?.amountMinor
+            val flowMinor = ps.firstOrNull { accountTypeMap[it.accountId] == AccountType.ASSET.name || accountTypeMap[it.accountId] == AccountType.LIABILITY.name }?.amountMinor
+            val minor = kotlin.math.abs(
+                when (dir) {
+                    ImportedTxDirection.EXPENSE -> expMinor ?: flowMinor ?: 0L
+                    ImportedTxDirection.INCOME -> incMinor ?: flowMinor ?: 0L
+                    else -> flowMinor ?: 0L
+                },
+            )
+            if (minor > 0L) {
+                existingFps.add(
+                    BillDateAndMoneyParser.computeFingerprint(tx.occurredAt, dir, Money(minor), tx.payee, tx.note, zoneId),
+                )
+            }
+        }
+
+        val resolvedDefaultAcc = defaultAccountId?.takeIf { id -> accountHints.any { it.id == id } }
+            ?: accountHints.firstOrNull()?.id
+        val defExp = categoryHints.firstOrNull { !it.isIncome && it.name.contains("其他") }?.id
+            ?: categoryHints.firstOrNull { !it.isIncome }?.id
+        val defInc = categoryHints.firstOrNull { it.isIncome && it.name.contains("其他") }?.id
+            ?: categoryHints.firstOrNull { it.isIncome }?.id
+
+        return BillImportContext(
+            ledgerId = ledgerId,
+            accounts = accountHints,
+            categories = categoryHints,
+            categoryRules = rules,
+            existingExternalIds = existingIds,
+            existingFingerprints = existingFps,
+            defaultAccountId = resolvedDefaultAcc,
+            defaultExpenseCategoryId = defExp,
+            defaultIncomeCategoryId = defInc,
+            zoneId = zoneId,
+        )
+    }
+
+    private fun toDbEntities(draft: DraftTransaction, hlc: String): Pair<TransactionEntity, List<PostingEntity>> {
+        val v = LedgerEngine.validate(draft)
+        val entity = TransactionEntity(
+            v.id, v.ledgerId, v.kind.name, v.occurredAt, v.postedAt, v.payee, v.note,
+            v.paymentChannel.name, v.discount.minor, v.source.name, v.externalId, v.linkedTxId,
+            v.reimburseStatus.name, v.excludeFromBudget, v.excludeFromStats, hlc,
+        )
+        val postings = v.postings.map {
+            PostingEntity(it.id, v.id, it.accountId, it.amount.minor, it.currency, it.baseAmount.minor, it.exchangeRatePpm, it.memo)
+        }
+        return entity to postings
+    }
+}

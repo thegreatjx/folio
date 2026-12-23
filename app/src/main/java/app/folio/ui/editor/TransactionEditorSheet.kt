@@ -37,9 +37,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.*
+import app.folio.core.ledger.ai.AiComplexityDetector
+import app.folio.core.ledger.ai.AiParseResult
+import app.folio.core.ledger.ai.AiRoutingTier
 import app.folio.data.db.SeedData
 import app.folio.data.prefs.ComposerMode
 import app.folio.data.repo.AccountModel
+import app.folio.feature.ai.ui.AiQuickEntryCapsule
+import app.folio.feature.ai.ui.AiTakeoverHintCard
 import app.folio.feature.quickentry.data.QuickTemplateModel
 import app.folio.feature.quickentry.ui.ParsedEntryCard
 import app.folio.feature.quickentry.ui.QuickTemplateEditorSheet
@@ -52,6 +57,7 @@ import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -83,6 +89,9 @@ fun TransactionEditorSheet(
     initialSpecialAction: String? = null,
     initialAccountOverride: String? = null,
     initialDateOverride: LocalDate? = null,
+    aiEnabled: Boolean = false,
+    onParseWithAi: suspend (String) -> Result<AiParseResult> = { Result.failure(IllegalStateException("未配置 AI")) },
+    onAiDraftsReady: (AiParseResult) -> Unit = {},
     onModeChanged: (ComposerMode) -> Unit,
     onLearnCategoryRule: (String, String) -> Unit,
     onSaveTemplate: (String, Money, String, String?, String?) -> Unit,
@@ -137,7 +146,8 @@ fun TransactionEditorSheet(
     var smartText by remember { mutableStateOf("") }
     val parsedEntries = remember { mutableStateListOf<ParsedEntry>() }
     var expandedMultiIdx by remember { mutableIntStateOf(0) }
-    var micHintVisible by remember { mutableStateOf(false) }
+    var aiParsing by remember { mutableStateOf(false) }
+    var forceLocalPreview by remember(smartText) { mutableStateOf(false) }
     var savedBannerText by remember { mutableStateOf<String?>(null) }
     var editingChipField by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var showTemplateEditor by remember { mutableStateOf(false) }
@@ -181,7 +191,18 @@ fun TransactionEditorSheet(
         }
     }
     LaunchedEffect(savedBannerText) { if (savedBannerText != null) { delay(1300L); savedBannerText = null } }
-    LaunchedEffect(micHintVisible) { if (micHintVisible) { delay(2500L); micHintVisible = false } }
+    val aiScope = rememberCoroutineScope()
+    val aiSignal by remember(aiEnabled, smartText, parsedEntries.size) {
+        derivedStateOf {
+            if (!aiEnabled || smartText.isBlank()) {
+                app.folio.core.ledger.ai.AiComplexitySignal(AiRoutingTier.LOCAL_ONLY, emptyList())
+            } else {
+                AiComplexityDetector.evaluate(smartText, parsedEntries.toList())
+            }
+        }
+    }
+    val isTakeoverMode = aiSignal.tier == AiRoutingTier.TAKEOVER && !forceLocalPreview
+    val showSoftReviewPill = aiSignal.tier == AiRoutingTier.SOFT_REVIEW || (aiSignal.tier == AiRoutingTier.TAKEOVER && forceLocalPreview)
     LaunchedEffect(smartText, parserAccountHints, parserCategoryHints, primaryAccountId, categoryRules) {
         if (smartText.isBlank()) {
             parsedEntries.clear()
@@ -245,7 +266,7 @@ fun TransactionEditorSheet(
         }
     }
 
-    fun submitSmart(closeAfter: Boolean) {
+    fun submitLocalSmart(closeAfter: Boolean) {
         val valid = parsedEntries.mapNotNull { e ->
             val amt = e.amount?.takeIf { it.isPositive } ?: return@mapNotNull null
             runCatching { buildDraft(e.kind, amt, e.date, e.accountId ?: primaryAccountId, e.toAccountId, e.categoryId, e.note) }.getOrNull()?.let { e to it }
@@ -265,6 +286,40 @@ fun TransactionEditorSheet(
             smartText = ""
             parsedEntries.clear()
         }
+    }
+
+    fun triggerAiParse(fallbackToLocal: Boolean, closeAfterOnFallback: Boolean) {
+        if (!aiEnabled || smartText.isBlank() || aiParsing) return
+        val inputSnapshot = smartText.trim()
+        errorMsg = null
+        aiParsing = true
+        keyboardController?.hide()
+        aiScope.launch {
+            val res = onParseWithAi(inputSnapshot)
+            aiParsing = false
+            res.onSuccess { parsed ->
+                if (parsed.items.isNotEmpty()) {
+                    onAiDraftsReady(parsed)
+                } else {
+                    forceLocalPreview = true
+                    errorMsg = parsed.globalWarning ?: "AI 未识别出条目，已展开本地识别结果"
+                    if (fallbackToLocal && parsedEntries.any { it.amount?.isPositive == true }) {
+                        submitLocalSmart(closeAfterOnFallback)
+                    }
+                }
+            }.onFailure { err ->
+                forceLocalPreview = true
+                errorMsg = "${err.message ?: "AI 暂不可用"}，已展开本地识别结果"
+            }
+        }
+    }
+
+    fun submitSmart(closeAfter: Boolean) {
+        if (isTakeoverMode) {
+            triggerAiParse(fallbackToLocal = false, closeAfterOnFallback = closeAfter)
+            return
+        }
+        submitLocalSmart(closeAfter)
     }
 
     fun submitKeypad(closeAfter: Boolean) {
@@ -362,20 +417,20 @@ fun TransactionEditorSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 60.dp)
-                            .border(0.5.dp, colors.accent.copy(alpha = 0.4f), RoundedCornerShape(FolioRadii.card))
+                            .heightIn(min = 56.dp)
+                            .border(0.5.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(FolioRadii.card))
                             .padding(horizontal = FolioSpacing.lg, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
                     ) {
-                        Icon(FolioIcons.Sparkle, null, Modifier.size(20.dp), colors.accent)
                         Box(Modifier.weight(1f)) {
-                            if (smartText.isEmpty()) Text("说一句，如：打车 13 元 / 午饭 25 招行卡", style = MaterialTheme.typography.bodyLarge, color = colors.inkTertiary)
+                            if (smartText.isEmpty()) Text("记一笔，如：奶茶 15 / 午饭 25 微信", style = MaterialTheme.typography.bodyLarge, color = colors.inkTertiary)
                             BasicTextField(
                                 value = smartText,
                                 onValueChange = { smartText = it; errorMsg = null },
-                                maxLines = 3,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary, fontSize = 16.sp),
+                                minLines = 1,
+                                maxLines = 4,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary, fontSize = 16.sp, lineHeight = 22.sp),
                                 cursorBrush = SolidColor(colors.accent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { submitSmart(true) }),
@@ -389,24 +444,17 @@ fun TransactionEditorSheet(
                                 Modifier.size(18.dp).pressScaleClickable(haptic = FolioHaptic.TICK) { smartText = "" },
                                 colors.inkTertiary,
                             )
-                        } else {
-                            Icon(
-                                FolioIcons.Microphone,
-                                "语音输入提示",
-                                Modifier.size(20.dp).pressScaleClickable(haptic = FolioHaptic.TICK) {
-                                    micHintVisible = true
-                                    runCatching { textFocusRequester.requestFocus() }
-                                    keyboardController?.show()
-                                },
-                                colors.accent,
-                            )
                         }
                     }
                 }
 
-                AnimatedVisibility(micHintVisible) {
-                    Text("可直接点输入法自带的话筒说话，说完自动归类记账", style = MaterialTheme.typography.labelSmall, color = colors.accent, modifier = Modifier.padding(horizontal = FolioSpacing.xs))
-                }
+                AiQuickEntryCapsule(
+                    visible = showSoftReviewPill,
+                    loading = aiParsing,
+                    label = "AI 复核",
+                    subtle = true,
+                    onClick = { triggerAiParse(fallbackToLocal = false, closeAfterOnFallback = false) },
+                )
 
                 if (smartText.isBlank()) {
                     QuickTemplateStrip(
@@ -430,6 +478,10 @@ fun TransactionEditorSheet(
 
                 Box(Modifier.fillMaxWidth().heightIn(min = 96.dp)) {
                     when {
+                        isTakeoverMode -> AiTakeoverHintCard(
+                            reasons = aiSignal.reasons,
+                            loading = aiParsing,
+                        )
                         parsedEntries.isEmpty() -> FolioCard {
                             Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.sm)) {
                                 Text("实时智能识别预览", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
@@ -522,29 +574,58 @@ fun TransactionEditorSheet(
                 FilterPill("123 键盘", false, { composerMode = ComposerMode.KEYPAD; onModeChanged(ComposerMode.KEYPAD) }, leadingIcon = FolioIcons.Keyboard)
                 Spacer(Modifier.weight(1f))
                 val canSaveSmart = validSmartCount > 0
-                Box(
-                    Modifier
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(FolioRadii.control))
-                        .background(if (canSaveSmart) colors.accentSoft else colors.surfaceSubtle)
-                        .pressScaleClickable(enabled = canSaveSmart, haptic = FolioHaptic.CONFIRM) { submitSmart(false) }
-                        .padding(horizontal = FolioSpacing.md),
-                    Alignment.Center,
-                ) {
-                    Text(
-                        "再记一笔",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (canSaveSmart) colors.onAccentSoft else colors.inkTertiary,
+                if (isTakeoverMode) {
+                    Box(
+                        Modifier
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(FolioRadii.control))
+                            .background(colors.surfaceSubtle)
+                            .pressScaleClickable(enabled = !aiParsing, haptic = FolioHaptic.TICK) {
+                                forceLocalPreview = true
+                            }
+                            .padding(horizontal = FolioSpacing.md),
+                        Alignment.Center,
+                    ) {
+                        Text(
+                            "按本地记",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    PrimaryActionButton(
+                        label = if (aiParsing) "拆分中…" else "AI 拆分",
+                        icon = if (aiParsing) null else FolioIcons.Sparkle,
+                        onClick = { triggerAiParse(fallbackToLocal = false, closeAfterOnFallback = false) },
+                        enabled = !aiParsing,
+                        height = 40.dp,
+                        cornerRadius = FolioRadii.control,
+                        modifier = Modifier.widthIn(min = 104.dp),
+                    )
+                } else {
+                    Box(
+                        Modifier
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(FolioRadii.control))
+                            .background(if (canSaveSmart) colors.accentSoft else colors.surfaceSubtle)
+                            .pressScaleClickable(enabled = canSaveSmart, haptic = FolioHaptic.CONFIRM) { submitSmart(false) }
+                            .padding(horizontal = FolioSpacing.md),
+                        Alignment.Center,
+                    ) {
+                        Text(
+                            "再记一笔",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (canSaveSmart) colors.onAccentSoft else colors.inkTertiary,
+                        )
+                    }
+                    PrimaryActionButton(
+                        label = if (validSmartCount > 1) "记 $validSmartCount 笔" else "记一笔",
+                        onClick = { submitSmart(true) },
+                        enabled = canSaveSmart,
+                        height = 40.dp,
+                        cornerRadius = FolioRadii.control,
+                        modifier = Modifier.widthIn(min = 84.dp),
                     )
                 }
-                PrimaryActionButton(
-                    label = if (validSmartCount > 1) "记 $validSmartCount 笔" else "记一笔",
-                    onClick = { submitSmart(true) },
-                    enabled = canSaveSmart,
-                    height = 40.dp,
-                    cornerRadius = FolioRadii.control,
-                    modifier = Modifier.widthIn(min = 84.dp),
-                )
             }
         } else {
             Column(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.sm)) {

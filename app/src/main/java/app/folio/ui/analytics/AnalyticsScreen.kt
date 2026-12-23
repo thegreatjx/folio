@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.*
 import app.folio.data.repo.TransactionItem
+import app.folio.feature.ai.ui.AnalyticsSummaryCopyRow
 import app.folio.ui.FolioUiState
 import app.folio.ui.components.*
 import app.folio.ui.home.TransactionDetailSheet
@@ -71,6 +72,8 @@ fun AnalyticsScreen(
     onDeleteTx: (String, String?) -> Unit,
     onRefundTx: (TransactionItem, Money, String) -> Unit,
     onSettleReimburse: (TransactionItem, Money, String, String?) -> Unit,
+    onBuildSummary: (isYear: Boolean) -> String,
+    onShowNotice: (String) -> Unit,
 ) {
     val colors = LocalFolioColors.current
     val masked = state.prefs.hideAmounts
@@ -132,6 +135,12 @@ fun AnalyticsScreen(
                 }
             }
             item(key = "overview") { PeriodOverviewCard(report, masked) }
+            item(key = "copy_summary") {
+                AnalyticsSummaryCopyRow(
+                    onBuildSummary = onBuildSummary,
+                    onCopied = onShowNotice,
+                )
+            }
             item(key = "flow_switch") {
                 Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                     FilterPill("支出 ${if (masked) "••••" else report.expense.format()}", flowKindIdx == 0, { flowKindIdx = 0 })
