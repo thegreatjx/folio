@@ -73,6 +73,46 @@ private enum class SpecialAction(val label: String, val iconKey: String, val ent
     AA("AA 分摊", "users", ParsedEntryKind.AA),
 }
 
+private class EditorCatalog(
+    val fundingAccounts: List<AccountModel>,
+    val assetAccounts: List<AccountModel>,
+    val liabilityAccounts: List<AccountModel>,
+    val expenseCategories: List<AccountModel>,
+    val incomeCategories: List<AccountModel>,
+    val accountMap: Map<String, AccountModel>,
+    val reimburseAccId: String?,
+    val lendAccId: String?,
+    val borrowAccId: String?,
+    val feeCatId: String?,
+    val parserAccountHints: List<ParserAccountHint>,
+    val parserCategoryHints: List<ParserCategoryHint>,
+)
+
+private fun buildEditorCatalog(accounts: List<AccountModel>): EditorCatalog {
+    val funding = accounts.filter {
+        (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
+            it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE
+    }
+    val assets = accounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE }
+    val liabilities = accounts.filter { it.type == AccountType.LIABILITY && it.subType != AccountSubType.PAYABLE }
+    val expCats = accounts.filter { it.type == AccountType.EXPENSE }
+    val incCats = accounts.filter { it.type == AccountType.INCOME }
+    return EditorCatalog(
+        fundingAccounts = funding,
+        assetAccounts = assets,
+        liabilityAccounts = liabilities,
+        expenseCategories = expCats,
+        incomeCategories = incCats,
+        accountMap = accounts.associateBy { it.id },
+        reimburseAccId = (accounts.firstOrNull { it.id == SeedData.ACC_REIMBURSE } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
+        lendAccId = (accounts.firstOrNull { it.id == SeedData.ACC_LEND } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
+        borrowAccId = (accounts.firstOrNull { it.id == SeedData.ACC_BORROW } ?: accounts.firstOrNull { it.subType == AccountSubType.PAYABLE })?.id,
+        feeCatId = (accounts.firstOrNull { it.id == SeedData.CAT_EXP_FEE } ?: expCats.lastOrNull())?.id,
+        parserAccountHints = funding.map { ParserAccountHint(it.id, it.name, it.bankName, it.cardLast4, it.type == AccountType.LIABILITY) },
+        parserCategoryHints = expCats.map { ParserCategoryHint(it.id, it.name, false) } + incCats.map { ParserCategoryHint(it.id, it.name, true) },
+    )
+}
+
 private val CALC_OPS = setOf('+', '-', '×', '÷')
 private val CHANNEL_CYCLE = listOf(PaymentChannel.WECHAT, PaymentChannel.ALIPAY, PaymentChannel.UNIONPAY, PaymentChannel.NONE)
 
@@ -111,29 +151,19 @@ fun TransactionEditorSheet(
         view.performHapticFeedback(code)
     }
 
-    val fundingAccounts = remember(accounts) {
-        accounts.filter {
-            (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
-                it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE
-        }
-    }
-    val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE } }
-    val liabilityAccounts = remember(accounts) { accounts.filter { it.type == AccountType.LIABILITY && it.subType != AccountSubType.PAYABLE } }
-    val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE } }
-    val incomeCategories = remember(accounts) { accounts.filter { it.type == AccountType.INCOME } }
-    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
-
-    val reimburseAccId = remember(accounts) { (accounts.firstOrNull { it.id == SeedData.ACC_REIMBURSE } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id }
-    val lendAccId = remember(accounts) { (accounts.firstOrNull { it.id == SeedData.ACC_LEND } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id }
-    val borrowAccId = remember(accounts) { (accounts.firstOrNull { it.id == SeedData.ACC_BORROW } ?: accounts.firstOrNull { it.subType == AccountSubType.PAYABLE })?.id }
-    val feeCatId = remember(accounts) { (accounts.firstOrNull { it.id == SeedData.CAT_EXP_FEE } ?: expenseCategories.lastOrNull())?.id }
-
-    val parserAccountHints = remember(fundingAccounts) {
-        fundingAccounts.map { ParserAccountHint(it.id, it.name, it.bankName, it.cardLast4, it.type == AccountType.LIABILITY) }
-    }
-    val parserCategoryHints = remember(expenseCategories, incomeCategories) {
-        expenseCategories.map { ParserCategoryHint(it.id, it.name, false) } + incomeCategories.map { ParserCategoryHint(it.id, it.name, true) }
-    }
+    val catalog = remember(accounts) { buildEditorCatalog(accounts) }
+    val fundingAccounts = catalog.fundingAccounts
+    val assetAccounts = catalog.assetAccounts
+    val liabilityAccounts = catalog.liabilityAccounts
+    val expenseCategories = catalog.expenseCategories
+    val incomeCategories = catalog.incomeCategories
+    val accountMap = catalog.accountMap
+    val reimburseAccId = catalog.reimburseAccId
+    val lendAccId = catalog.lendAccId
+    val borrowAccId = catalog.borrowAccId
+    val feeCatId = catalog.feeCatId
+    val parserAccountHints = catalog.parserAccountHints
+    val parserCategoryHints = catalog.parserCategoryHints
     val tabLabels = remember { EditorTab.entries.map { it.label } }
 
     var selectedTabIndex by remember { mutableIntStateOf(initialTabOverride ?: 0) }
@@ -145,6 +175,7 @@ fun TransactionEditorSheet(
 
     var smartText by remember { mutableStateOf("") }
     val parsedEntries = remember { mutableStateListOf<ParsedEntry>() }
+    var parsedForText by remember { mutableStateOf("") }
     var expandedMultiIdx by remember { mutableIntStateOf(0) }
     var aiParsing by remember { mutableStateOf(false) }
     var forceLocalPreview by remember(smartText) { mutableStateOf(false) }
@@ -192,9 +223,9 @@ fun TransactionEditorSheet(
     }
     LaunchedEffect(savedBannerText) { if (savedBannerText != null) { delay(1300L); savedBannerText = null } }
     val aiScope = rememberCoroutineScope()
-    val aiSignal by remember(aiEnabled, smartText, parsedEntries.size) {
+    val aiSignal by remember(aiEnabled, smartText, parsedForText) {
         derivedStateOf {
-            if (!aiEnabled || smartText.isBlank()) {
+            if (!aiEnabled || smartText.isBlank() || parsedForText != smartText) {
                 app.folio.core.ledger.ai.AiComplexitySignal(AiRoutingTier.LOCAL_ONLY, emptyList())
             } else {
                 AiComplexityDetector.evaluate(smartText, parsedEntries.toList())
@@ -206,6 +237,7 @@ fun TransactionEditorSheet(
     LaunchedEffect(smartText, parserAccountHints, parserCategoryHints, primaryAccountId, categoryRules) {
         if (smartText.isBlank()) {
             parsedEntries.clear()
+            parsedForText = ""
             return@LaunchedEffect
         }
         delay(80L)
@@ -214,6 +246,7 @@ fun TransactionEditorSheet(
         }
         parsedEntries.clear()
         parsedEntries.addAll(parsed)
+        parsedForText = smartText
         editingChipField = null
     }
 
@@ -302,14 +335,17 @@ fun TransactionEditorSheet(
                     onAiDraftsReady(parsed)
                 } else {
                     forceLocalPreview = true
-                    errorMsg = parsed.globalWarning ?: "AI 未识别出条目，已展开本地识别结果"
+                    errorMsg = parsed.globalWarning ?: "未能整理出账单，已为你切换为直接记账"
                     if (fallbackToLocal && parsedEntries.any { it.amount?.isPositive == true }) {
                         submitLocalSmart(closeAfterOnFallback)
                     }
                 }
             }.onFailure { err ->
                 forceLocalPreview = true
-                errorMsg = "${err.message ?: "AI 暂不可用"}，已展开本地识别结果"
+                errorMsg = when {
+                    err.message?.contains("网络未连接") == true -> "网络未连接，已为你切换为直接记账"
+                    else -> "${err.message ?: "服务暂不可用"}，已为你切换为直接记账"
+                }
             }
         }
     }
@@ -451,7 +487,7 @@ fun TransactionEditorSheet(
                 AiQuickEntryCapsule(
                     visible = showSoftReviewPill,
                     loading = aiParsing,
-                    label = "AI 复核",
+                    label = "智能整理",
                     subtle = true,
                     onClick = { triggerAiParse(fallbackToLocal = false, closeAfterOnFallback = false) },
                 )
@@ -479,7 +515,6 @@ fun TransactionEditorSheet(
                 Box(Modifier.fillMaxWidth().heightIn(min = 96.dp)) {
                     when {
                         isTakeoverMode -> AiTakeoverHintCard(
-                            reasons = aiSignal.reasons,
                             loading = aiParsing,
                         )
                         parsedEntries.isEmpty() -> FolioCard {
@@ -587,13 +622,13 @@ fun TransactionEditorSheet(
                         Alignment.Center,
                     ) {
                         Text(
-                            "按本地记",
+                            "直接记",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = colors.inkSecondary,
                         )
                     }
                     PrimaryActionButton(
-                        label = if (aiParsing) "拆分中…" else "AI 拆分",
+                        label = if (aiParsing) "整理中..." else "智能记账",
                         icon = if (aiParsing) null else FolioIcons.Sparkle,
                         onClick = { triggerAiParse(fallbackToLocal = false, closeAfterOnFallback = false) },
                         enabled = !aiParsing,

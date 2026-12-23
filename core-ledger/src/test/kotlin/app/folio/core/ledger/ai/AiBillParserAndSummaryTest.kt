@@ -133,7 +133,7 @@ class AiBillParserAndSummaryTest {
             "火锅 268 AA 微信",
             "超市满100减20 微信",
             "18*2*0.8 奶茶 微信",
-            "上周买的衣服退货 89",
+            "买衣服 200 上周买的退货 89",
             "借给老李 500",
             "星巴克 5 美元",
         )
@@ -154,7 +154,7 @@ class AiBillParserAndSummaryTest {
             rawSegment = "mystery 25",
             confidence = mapOf(ParsedField.AMOUNT to 1f, ParsedField.CATEGORY to 0.3f, ParsedField.ACCOUNT to 1f, ParsedField.DATE to 1f),
         )
-        assertEquals(AiRoutingTier.TAKEOVER, AiComplexityDetector.evaluate("mystery 25", listOf(lowConf)).tier)
+        assertEquals(AiRoutingTier.LOCAL_ONLY, AiComplexityDetector.evaluate("mystery 25", listOf(lowConf)).tier)
     }
 
     @Test

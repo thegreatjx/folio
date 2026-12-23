@@ -114,7 +114,7 @@ fun AiDraftConfirmOverlay(
             Column(Modifier.weight(1f)) {
                 Text("账单草稿确认", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                 Text(
-                    "核对无误后点击「一键入账」，AI 不会直接写入账本",
+                    "核对无误后点下方按钮入账",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkSecondary,
                 )
@@ -187,7 +187,7 @@ fun AiDraftConfirmOverlay(
                 )
             }
             PrimaryActionButton(
-                label = if (drafts.isEmpty()) "无草稿" else "一键入账 (${drafts.size})",
+                label = if (drafts.isEmpty()) "无草稿" else "确认入账（${drafts.size} 笔）",
                 enabled = drafts.isNotEmpty(),
                 height = 46.dp,
                 cornerRadius = FolioRadii.control,
@@ -324,7 +324,7 @@ private fun DraftItemCard(
 
             item.amountExpr?.let { expr ->
                 Text(
-                    "本地精确算式：$expr = ${item.amount.format()}",
+                    "算式：$expr = ${item.amount.format()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                     color = colors.accent,
                 )

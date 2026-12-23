@@ -96,7 +96,7 @@ class OpenAiCompatibleAiBillParser(
     private fun executePost(url: String, token: String, body: String): AiHttpResponse = try {
         transport.postJson(url, token, body)
     } catch (e: Exception) {
-        throw AiParserException("网络连接失败，已保留本地识别结果", cause = e)
+        throw AiParserException("网络未连接，已为你切换为直接记账", cause = e)
     }
 
     private fun ensureSuccess(response: AiHttpResponse, apiKey: String) {

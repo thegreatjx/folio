@@ -185,8 +185,8 @@ fun AiSettingsCard(
 
         HairlineDivider(startIndent = FolioSpacing.xl)
         LabeledSwitchRow(
-            title = "启用 AI 智能拆分",
-            subtitle = "配好 Key 默认开启；关闭即 100% 纯本地离线运行",
+            title = "智能记账",
+            subtitle = "遇到满减、AA 或复杂长句时，自动整理账单草稿供核对",
             checked = enabled,
             onCheckedChange = { on ->
                 enabled = on

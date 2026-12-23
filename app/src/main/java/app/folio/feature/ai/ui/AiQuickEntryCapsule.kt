@@ -37,7 +37,7 @@ import app.folio.ui.theme.LocalFolioColors
 fun AiQuickEntryCapsule(
     visible: Boolean,
     loading: Boolean,
-    label: String = "AI 复核",
+    label: String = "智能整理",
     subtle: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -76,7 +76,7 @@ fun AiQuickEntryCapsule(
             ) {
                 if (loading) {
                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = colors.accent)
-                    Text("AI 拆分中…", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                    Text("整理中...", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
                 } else {
                     Icon(FolioIcons.Sparkle, null, Modifier.size(13.dp), if (subtle) colors.inkSecondary else colors.accent)
                     Text(
@@ -94,39 +94,25 @@ fun AiQuickEntryCapsule(
 
 @Composable
 fun AiTakeoverHintCard(
-    reasons: List<String>,
     loading: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalFolioColors.current
-    val reasonText = reasons.distinct().take(2).joinToString(" · ")
     FolioCard(modifier = modifier) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
-            ) {
-                if (loading) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
-                } else {
-                    Icon(FolioIcons.Sparkle, null, Modifier.size(18.dp), colors.accent)
-                }
-                Text(
-                    if (loading) "正在交由 AI 精准拆分…" else "已切换 AI 精准拆分模式",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.inkPrimary,
-                )
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+            } else {
+                Icon(FolioIcons.Sparkle, null, Modifier.size(18.dp), colors.accent)
             }
             Text(
-                buildString {
-                    if (reasonText.isNotEmpty()) append("检测到：$reasonText。")
-                    append("已隐藏易出错的本地猜测，点右下角「AI 拆分」先生成草稿确认卡；断网或失败会自动回退本地。")
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkSecondary,
+                if (loading) "正在整理账单草稿..." else "含复杂计算，点下方「智能记账」核对",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.inkPrimary,
             )
         }
     }

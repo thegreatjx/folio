@@ -64,24 +64,29 @@ internal object SmartInputAccountResolver {
                 val eIdx = bankAliasTable.matchEntryIndex(accLower)
                 if (eIdx >= 0) {
                     val (canonical, aliases) = bankAliases[bankAliasTable.valueAt(eIdx)]
-                    var firstC: ParserAccountHint? = null
-                    var prefC: ParserAccountHint? = null
-                    var cCnt = 0
-                    val prefLiab = kind == ParsedEntryKind.REPAYMENT
+                    val hits = ArrayList<ParserAccountHint>(4)
                     for (a in accounts) {
                         val nL = toLowerFast(a.name)
                         val bL = a.bankName?.let(::toLowerFast)
                         var hit = nL.indexOf(canonical) >= 0 || (bL != null && bL.indexOf(canonical) >= 0)
                         if (!hit) for (al in aliases) if (nL.indexOf(al) >= 0 || (bL != null && bL.indexOf(al) >= 0)) { hit = true; break }
-                        if (hit) {
-                            cCnt++
-                            if (firstC == null) firstC = a
-                            if (prefC == null && ((prefLiab && a.isLiability) || (!prefLiab && a.id == defaultAccountId))) prefC = a
-                        }
+                        if (hit) hits.add(a)
                     }
-                    if (firstC != null) {
-                        matchedAcc = prefC ?: firstC
-                        accConf = if (cCnt > 1) 0.52f else 0.92f
+                    // When the user simply says "微信" or "支付宝", prefer the wallet account over
+                    // bundled wealth/credit sub-products (零钱通/余额宝/花呗), which have their own exact matches.
+                    val narrowed = if (hits.size > 1) {
+                        val filtered = when (canonical) {
+                            "微信" -> hits.filter { !it.name.contains("零钱通") }
+                            "支付宝" -> hits.filter { !it.name.contains("余额宝") && !it.name.contains("花呗") }
+                            else -> hits
+                        }
+                        if (filtered.isNotEmpty()) filtered else hits
+                    } else hits
+                    if (narrowed.isNotEmpty()) {
+                        val prefLiab = kind == ParsedEntryKind.REPAYMENT
+                        val prefC = narrowed.firstOrNull { (prefLiab && it.isLiability) || (!prefLiab && it.id == defaultAccountId) }
+                        matchedAcc = prefC ?: narrowed.first()
+                        accConf = if (narrowed.size > 1) 0.52f else 0.92f
                         matchedAccWord = bankAliasTable.keywordAt(eIdx)
                     }
                 }

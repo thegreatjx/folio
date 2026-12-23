@@ -93,7 +93,7 @@ object AiPromptAndJsonCodec {
         val content = rawContent?.trim().orEmpty()
         if (content.isEmpty()) {
             val reasonHint = if (rawContent != null && rawContent.isNotEmpty()) {
-                "AI 仅返回空白字符，请重试或换用本地记账"
+                "AI 仅返回空白字符，请重试或换用直接记账"
             } else {
                 "AI 未返回有效内容（content 为空）"
             }
@@ -115,7 +115,7 @@ object AiPromptAndJsonCodec {
     fun parseDraftItems(rawContent: String, context: AiLedgerContext): AiParseResult {
         val cleaned = stripMarkdownCodeFence(rawContent)
         val root = runCatching { json.parseToJsonElement(cleaned).jsonObject }.getOrNull()
-            ?: throw AiParserException("AI 返回的 JSON 结构无效，请重试或改用本地记账")
+            ?: throw AiParserException("AI 返回的 JSON 结构无效，请重试或改用直接记账")
 
         val globalWarning = root["warning"]?.stringOrNull()?.takeIf { it.isNotBlank() }
         val itemsEl = root["items"]?.jsonArrayOrNull()
@@ -141,7 +141,7 @@ object AiPromptAndJsonCodec {
         }
 
         if (result.isEmpty() && warnings.isEmpty()) {
-            warnings.add("AI 未识别出可入账的账单条目，请换个说法或改用本地记账")
+            warnings.add("未能整理出可入账的账单，请换个说法或改用直接记账")
         }
 
         return AiParseResult(
