@@ -2,8 +2,10 @@ package app.folio.data.backup
 
 import app.folio.data.db.AccountEntity
 import app.folio.data.db.BudgetEntity
+import app.folio.data.db.CategoryRuleEntity
 import app.folio.data.db.LedgerEntity
 import app.folio.data.db.PostingEntity
+import app.folio.data.db.QuickTemplateEntity
 import app.folio.data.db.ReconciliationEntity
 import app.folio.data.db.TransactionEntity
 import kotlinx.serialization.Serializable
@@ -28,6 +30,8 @@ data class BackupSnapshot(
     val postings: List<PostingEntity>,
     val budgets: List<BudgetEntity>,
     val reconciliations: List<ReconciliationEntity>,
+    val categoryRules: List<CategoryRuleEntity> = emptyList(),
+    val quickTemplates: List<QuickTemplateEntity> = emptyList(),
 )
 
 object EncryptedBackupCodec {
@@ -57,7 +61,7 @@ object EncryptedBackupCodec {
         require(blob.size > MAGIC.size + SALT_LEN + IV_LEN + 16) { "备份文件格式无效或已损坏" }
         val buf = ByteBuffer.wrap(blob)
         val magic = ByteArray(MAGIC.size).also(buf::get)
-        require(magic.contentEquals(MAGIC)) { "不是有效的清账加密备份文件" }
+        require(magic.contentEquals(MAGIC)) { "不是有效的拾厘加密备份文件" }
         val salt = ByteArray(SALT_LEN).also(buf::get)
         val iv = ByteArray(IV_LEN).also(buf::get)
         val ciphertext = ByteArray(buf.remaining()).also(buf::get)

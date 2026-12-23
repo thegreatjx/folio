@@ -15,12 +15,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PostingEntity::class,
         BudgetEntity::class,
         ReconciliationEntity::class,
+        CategoryRuleEntity::class,
+        QuickTemplateEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class FolioDatabase : RoomDatabase() {
     abstract fun dao(): FolioDao
+    abstract fun quickEntryDao(): QuickEntryDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -40,13 +43,44 @@ abstract class FolioDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `category_rules` (
+                        `keyword` TEXT NOT NULL,
+                        `category_id` TEXT NOT NULL,
+                        `hit_count` INTEGER NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`keyword`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `quick_templates` (
+                        `id` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `amount_minor` INTEGER NOT NULL,
+                        `category_id` TEXT NOT NULL,
+                        `account_id` TEXT,
+                        `is_income` INTEGER NOT NULL,
+                        `sort_order` INTEGER NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): FolioDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 FolioDatabase::class.java,
                 "folio_ledger.db",
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
     }

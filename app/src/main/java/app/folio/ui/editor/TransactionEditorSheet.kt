@@ -40,6 +40,10 @@ import app.folio.core.ledger.*
 import app.folio.data.db.SeedData
 import app.folio.data.prefs.ComposerMode
 import app.folio.data.repo.AccountModel
+import app.folio.feature.quickentry.data.QuickTemplateModel
+import app.folio.feature.quickentry.ui.ParsedEntryCard
+import app.folio.feature.quickentry.ui.QuickTemplateEditorSheet
+import app.folio.feature.quickentry.ui.QuickTemplateStrip
 import app.folio.ui.components.*
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
@@ -65,22 +69,24 @@ private enum class SpecialAction(val label: String, val iconKey: String, val ent
 
 private val CALC_OPS = setOf('+', '-', '×', '÷')
 private val CHANNEL_CYCLE = listOf(PaymentChannel.WECHAT, PaymentChannel.ALIPAY, PaymentChannel.UNIONPAY, PaymentChannel.NONE)
-private val QUICK_SAMPLES = listOf("打车 13 元", "昨天和朋友吃火锅 268 用招行卡", "发工资 15000", "早餐 8 午饭 25 打车 13")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransactionEditorSheet(
     accounts: List<AccountModel>,
+    categoryRules: List<ParserCategoryRule>,
+    quickTemplates: List<QuickTemplateModel>,
     defaultAccountId: String,
     defaultChannel: PaymentChannel,
     initialMode: ComposerMode,
-    seenQuickSamples: Boolean,
     initialTabOverride: Int? = null,
     initialSpecialAction: String? = null,
     initialAccountOverride: String? = null,
     initialDateOverride: LocalDate? = null,
     onModeChanged: (ComposerMode) -> Unit,
-    onQuickSampleUsed: () -> Unit,
+    onLearnCategoryRule: (String, String) -> Unit,
+    onSaveTemplate: (String, Money, String, String?, String?) -> Unit,
+    onDeleteTemplate: (String) -> Unit,
     onDismiss: () -> Unit,
     onCommit: (List<DraftTransaction>, String?, PaymentChannel?, String, Boolean) -> Unit,
 ) {
@@ -134,6 +140,8 @@ fun TransactionEditorSheet(
     var micHintVisible by remember { mutableStateOf(false) }
     var savedBannerText by remember { mutableStateOf<String?>(null) }
     var editingChipField by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var showTemplateEditor by remember { mutableStateOf(false) }
+    var editingTemplate by remember { mutableStateOf<QuickTemplateModel?>(null) }
 
     var expr by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -174,14 +182,14 @@ fun TransactionEditorSheet(
     }
     LaunchedEffect(savedBannerText) { if (savedBannerText != null) { delay(1300L); savedBannerText = null } }
     LaunchedEffect(micHintVisible) { if (micHintVisible) { delay(2500L); micHintVisible = false } }
-    LaunchedEffect(smartText, parserAccountHints, parserCategoryHints, primaryAccountId) {
+    LaunchedEffect(smartText, parserAccountHints, parserCategoryHints, primaryAccountId, categoryRules) {
         if (smartText.isBlank()) {
             parsedEntries.clear()
             return@LaunchedEffect
         }
-        delay(120L)
+        delay(80L)
         val parsed = withContext(Dispatchers.Default) {
-            SmartInputParser.parse(smartText, parserAccountHints, parserCategoryHints, primaryAccountId)
+            SmartInputParser.parse(smartText, parserAccountHints, parserCategoryHints, primaryAccountId, today, categoryRules)
         }
         parsedEntries.clear()
         parsedEntries.addAll(parsed)
@@ -212,6 +220,9 @@ fun TransactionEditorSheet(
                 SeedData.DEFAULT_LEDGER_ID, ts,
                 assetAccounts.firstOrNull { it.id == accId }?.id ?: assetAccounts.firstOrNull()?.id ?: accId,
                 toAccId ?: liabilityAccounts.firstOrNull()?.id ?: targetAccountId, amount, note = entryNote,
+            )
+            ParsedEntryKind.REFUND -> LedgerEngine.refund(
+                SeedData.DEFAULT_LEDGER_ID, ts, accId, catId ?: selectedExpenseCatId, amount, note = entryNote.ifBlank { "消费退款" },
             )
             ParsedEntryKind.REIMBURSE -> LedgerEngine.reimburseAdvance(
                 SeedData.DEFAULT_LEDGER_ID, ts, accId, reimburseAccId ?: error("缺少待报销账户"), amount, selectedChannel, note = entryNote,
@@ -276,6 +287,9 @@ fun TransactionEditorSheet(
                 EditorTab.SPECIAL -> specialAction.label
             }
             val summary = "已记 $label ${amount.format()}"
+            if (note.isNotBlank() && (currentTab == EditorTab.EXPENSE || currentTab == EditorTab.INCOME) && catId != null) {
+                SmartInputParser.extractLearningKeyword(note)?.let { onLearnCategoryRule(it, catId) }
+            }
             onCommit(
                 listOf(draft),
                 if (currentTab == EditorTab.EXPENSE || currentTab == EditorTab.INCOME) primaryAccountId else null,
@@ -394,13 +408,22 @@ fun TransactionEditorSheet(
                     Text("可直接点输入法自带的话筒说话，说完自动归类记账", style = MaterialTheme.typography.labelSmall, color = colors.accent, modifier = Modifier.padding(horizontal = FolioSpacing.xs))
                 }
 
-                if (!seenQuickSamples && smartText.isBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                        Text("点一下试试看", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                            QUICK_SAMPLES.forEach { sample -> FilterPill(sample, false, { smartText = sample; onQuickSampleUsed() }) }
-                        }
-                    }
+                if (smartText.isBlank()) {
+                    QuickTemplateStrip(
+                        templates = quickTemplates,
+                        accountMap = accountMap,
+                        onApplyTemplate = { tpl ->
+                            val accId = tpl.accountId ?: primaryAccountId
+                            val draft = if (tpl.isIncome) {
+                                LedgerEngine.income(SeedData.DEFAULT_LEDGER_ID, System.currentTimeMillis(), accId, tpl.categoryId, tpl.amount, selectedChannel, note = tpl.label)
+                            } else {
+                                LedgerEngine.expense(SeedData.DEFAULT_LEDGER_ID, System.currentTimeMillis(), accId, tpl.categoryId, tpl.amount, paymentChannel = selectedChannel, note = tpl.label)
+                            }
+                            onCommit(listOf(draft), accId, selectedChannel, "已记 ${tpl.label} ${tpl.amount.format()}", true)
+                        },
+                        onAddTemplate = { editingTemplate = null; showTemplateEditor = true },
+                        onEditTemplate = { editingTemplate = it; showTemplateEditor = true },
+                    )
                 }
 
                 errorMsg?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.danger) }
@@ -467,6 +490,9 @@ fun TransactionEditorSheet(
                                         "cat" -> (if (target.kind == ParsedEntryKind.INCOME) incomeCategories else expenseCategories).forEach { cat ->
                                             FilterPill(cat.name, target.categoryId == cat.id, {
                                                 parsedEntries[idx] = target.copy(categoryId = cat.id, categoryName = cat.name, confidence = target.confidence + (ParsedField.CATEGORY to 1f))
+                                                SmartInputParser.extractLearningKeyword(target.note, target.rawSegment)?.let { kw ->
+                                                    onLearnCategoryRule(kw, cat.id)
+                                                }
                                                 editingChipField = null
                                             })
                                         }
@@ -721,107 +747,16 @@ fun TransactionEditorSheet(
             )
         }
     }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ParsedEntryCard(
-    entry: ParsedEntry,
-    accountMap: Map<String, AccountModel>,
-    today: LocalDate,
-    isSingle: Boolean,
-    expanded: Boolean,
-    onExpand: () -> Unit,
-    onRemove: (() -> Unit)?,
-    onEditField: (String) -> Unit,
-    onSwitchToAa: () -> Unit,
-) {
-    val colors = LocalFolioColors.current
-    val catIcon = accountMap[entry.categoryId]?.iconKey ?: "dots_three"
-    val accName = accountMap[entry.accountId]?.displayName ?: "默认账户"
-    val kindBadge = when (entry.kind) {
-        ParsedEntryKind.EXPENSE -> "支出"
-        ParsedEntryKind.INCOME -> "收入"
-        ParsedEntryKind.TRANSFER -> "转账"
-        ParsedEntryKind.REPAYMENT -> "还信用卡"
-        ParsedEntryKind.REIMBURSE -> "待报销"
-        ParsedEntryKind.LEND -> "借出"
-        ParsedEntryKind.BORROW -> "借入"
-        ParsedEntryKind.AA -> "AA 分摊"
-    }
-    FolioCard {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (!isSingle) Modifier.pressScaleClickable(pressedScale = 0.985f, onClick = onExpand) else Modifier)
-                .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
-        ) {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.md), Alignment.CenterVertically) {
-                CategoryBadge(catIcon, size = if (isSingle) 40.dp else 36.dp, iconSize = if (isSingle) 19.dp else 17.dp)
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            entry.note.ifBlank { entry.categoryName ?: kindBadge },
-                            style = if (isSingle) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
-                            color = colors.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isSingle) {
-                            Text(
-                                kindBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onAccentSoft,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(FolioRadii.tag))
-                                    .background(colors.accentSoft)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        if (isSingle) "点下方胶囊可微调任意字段" else "${entry.categoryName ?: "未分类"} · $accName",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isSingle) colors.inkTertiary else colors.inkSecondary,
-                    )
-                }
-                val amt = entry.amount
-                if (amt != null && amt.isPositive) {
-                    AmountText(
-                        money = if (entry.kind == ParsedEntryKind.EXPENSE) -amt else amt,
-                        style = if (isSingle) MaterialTheme.typography.headlineMedium.copy(fontSize = 22.sp) else MaterialTheme.typography.titleMedium,
-                        color = when (entry.kind) {
-                            ParsedEntryKind.INCOME -> colors.income
-                            ParsedEntryKind.EXPENSE -> colors.inkPrimary
-                            else -> colors.transfer
-                        },
-                        showSign = true,
-                        masked = false,
-                    )
-                } else if (isSingle) {
-                    Text("待填金额", style = MaterialTheme.typography.labelMedium, color = colors.inkTertiary)
-                }
-                if (onRemove != null) {
-                    Icon(
-                        FolioIcons.Close,
-                        "移除此笔",
-                        Modifier.size(16.dp).pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onRemove),
-                        colors.inkTertiary,
-                    )
-                }
-            }
-            if (expanded) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                    if (!isSingle || entry.kind == ParsedEntryKind.EXPENSE || entry.kind == ParsedEntryKind.INCOME) {
-                        FilterPill("${entry.categoryName ?: if (isSingle) "选分类" else "分类"} ▾", true, { onEditField("cat") }, lowConfidence = entry.isLowConfidence(ParsedField.CATEGORY))
-                    }
-                    FilterPill("$accName ▾", false, { onEditField("acc") }, lowConfidence = entry.isLowConfidence(ParsedField.ACCOUNT))
-                    FilterPill("${formatShortDate(entry.date, today)} ▾", false, { onEditField("date") })
-                    if (isSingle && entry.suggestAa) FilterPill("AA 分摊?", true, onSwitchToAa, accentColor = colors.transfer)
-                }
-            }
-        }
+    if (showTemplateEditor) {
+        QuickTemplateEditorSheet(
+            editing = editingTemplate,
+            expenseCategories = expenseCategories,
+            fundingAccounts = fundingAccounts,
+            onDismiss = { showTemplateEditor = false; editingTemplate = null },
+            onSave = onSaveTemplate,
+            onDelete = onDeleteTemplate,
+        )
     }
 }
 

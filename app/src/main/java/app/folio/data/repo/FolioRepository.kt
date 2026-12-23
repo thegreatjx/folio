@@ -298,18 +298,27 @@ class FolioRepository(private val db: FolioDatabase) {
         return accId
     }
 
-    suspend fun exportEncryptedBackup(passphrase: String): ByteArray = EncryptedBackupCodec.encrypt(
-        BackupSnapshot(
-            exportedAt = System.currentTimeMillis(), ledgers = dao.dumpLedgers(), accounts = dao.dumpAccounts(),
-            transactions = dao.dumpTransactions(), postings = dao.dumpPostings(),
-            budgets = dao.dumpBudgets(), reconciliations = dao.dumpReconciliations(),
-        ),
-        passphrase,
-    )
+    suspend fun exportEncryptedBackup(passphrase: String): ByteArray {
+        val qeDao = db.quickEntryDao()
+        return EncryptedBackupCodec.encrypt(
+            BackupSnapshot(
+                exportedAt = System.currentTimeMillis(), ledgers = dao.dumpLedgers(), accounts = dao.dumpAccounts(),
+                transactions = dao.dumpTransactions(), postings = dao.dumpPostings(),
+                budgets = dao.dumpBudgets(), reconciliations = dao.dumpReconciliations(),
+                categoryRules = qeDao.dumpCategoryRules(), quickTemplates = qeDao.dumpQuickTemplates(),
+            ),
+            passphrase,
+        )
+    }
 
     suspend fun importEncryptedBackup(blob: ByteArray, passphrase: String) {
         val s = EncryptedBackupCodec.decrypt(blob, passphrase)
         dao.replaceAllData(s.ledgers, s.accounts, s.transactions, s.postings, s.budgets, s.reconciliations)
+        val qeDao = db.quickEntryDao()
+        qeDao.clearCategoryRules()
+        qeDao.clearQuickTemplates()
+        if (s.categoryRules.isNotEmpty()) qeDao.insertAllCategoryRules(s.categoryRules)
+        if (s.quickTemplates.isNotEmpty()) qeDao.upsertQuickTemplates(s.quickTemplates)
     }
 
     private fun toDbEntities(draft: DraftTransaction, hlc: String): Pair<TransactionEntity, List<PostingEntity>> {

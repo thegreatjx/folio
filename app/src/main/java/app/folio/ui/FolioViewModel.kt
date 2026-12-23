@@ -13,6 +13,7 @@ import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.LedgerEngine
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.NetWorthPoint
+import app.folio.core.ledger.ParserCategoryRule
 import app.folio.core.ledger.PaymentChannel
 import app.folio.data.db.BudgetEntity
 import app.folio.data.db.SeedData
@@ -27,6 +28,8 @@ import app.folio.data.repo.MonthlySummary
 import app.folio.data.repo.NetWorthSummary
 import app.folio.data.repo.ProfileStats
 import app.folio.data.repo.TransactionItem
+import app.folio.feature.quickentry.data.QuickEntryRepository
+import app.folio.feature.quickentry.data.QuickTemplateModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -62,6 +65,8 @@ data class FolioUiState(
     val netWorthSeries: List<NetWorthPoint> = emptyList(),
     val netWorthMonthsBack: Int = 6,
     val prefs: UserPrefs = UserPrefs(),
+    val categoryRules: List<ParserCategoryRule> = emptyList(),
+    val quickTemplates: List<QuickTemplateModel> = emptyList(),
     val searchQuery: String = "",
     val lastInsertedTxId: String? = null,
     val toastEvent: UndoEvent? = null,
@@ -84,6 +89,7 @@ private data class ReportBundle(
 
 class FolioViewModel(
     private val repo: FolioRepository,
+    private val quickEntryRepo: QuickEntryRepository,
     private val preferences: FolioPreferences,
 ) : ViewModel() {
 
@@ -135,9 +141,14 @@ class FolioViewModel(
         months to base.index.computeNetWorthSeries(months)
     }.flowOn(Dispatchers.Default)
 
+    private val quickEntryFlow = combine(
+        quickEntryRepo.observeCategoryRules(),
+        quickEntryRepo.observeTemplates(),
+    ) { rules, templates -> rules to templates }
+
     private val transientUiFlow = combine(
-        preferences.prefs, searchQuery, toastEvent, lastInsertedTxId,
-    ) { prefs, query, toast, lastId -> TransientUi(prefs, query, toast, lastId) }
+        preferences.prefs, quickEntryFlow, searchQuery, toastEvent, lastInsertedTxId,
+    ) { prefs, (rules, templates), query, toast, lastId -> TransientUi(prefs, rules, templates, query, toast, lastId) }
 
     val uiState: StateFlow<FolioUiState> = combine(
         baseDataFlow, monthlyFlow, analyticsReportFlow, netWorthSeriesFlow, transientUiFlow,
@@ -156,13 +167,20 @@ class FolioViewModel(
             netWorthSeries = nwSeries,
             netWorthMonthsBack = nwMonths,
             prefs = ui.prefs,
+            categoryRules = ui.rules,
+            quickTemplates = ui.templates,
             searchQuery = ui.query,
             lastInsertedTxId = ui.lastId,
             toastEvent = ui.toast,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FolioUiState())
 
-    init { viewModelScope.launch { repo.ensureSeeded() } }
+    init {
+        viewModelScope.launch {
+            repo.ensureSeeded()
+            quickEntryRepo.ensureDefaultTemplatesSeeded()
+        }
+    }
 
     fun prevMonth() { selectedMonth.value = selectedMonth.value.minusMonths(1) }
     fun nextMonth() { selectedMonth.value = selectedMonth.value.plusMonths(1) }
@@ -285,6 +303,20 @@ class FolioViewModel(
         toastEvent.value = UndoEvent("已更新月度预算")
     }
 
+    fun learnCategoryRule(keyword: String, categoryId: String) = launch {
+        quickEntryRepo.learnCategoryRule(keyword, categoryId)
+    }
+
+    fun saveQuickTemplate(label: String, amount: Money, categoryId: String, accountId: String?, existingId: String?) = launchGuarded("保存模板失败") {
+        quickEntryRepo.saveTemplate(label, amount, categoryId, accountId, false, existingId)
+        toastEvent.value = UndoEvent(if (existingId == null) "已新增常用模板「$label」" else "已更新模板「$label」")
+    }
+
+    fun deleteQuickTemplate(id: String) = launch {
+        quickEntryRepo.deleteTemplate(id)
+        toastEvent.value = UndoEvent("已删除常用模板")
+    }
+
     suspend fun exportEncryptedBackup(passphrase: String): ByteArray = repo.exportEncryptedBackup(passphrase)
     suspend fun importEncryptedBackup(blob: ByteArray, passphrase: String) {
         repo.importEncryptedBackup(blob, passphrase)
@@ -298,10 +330,21 @@ class FolioViewModel(
         }
     }
 
-    class Factory(private val repo: FolioRepository, private val preferences: FolioPreferences) : ViewModelProvider.Factory {
+    class Factory(
+        private val repo: FolioRepository,
+        private val quickEntryRepo: QuickEntryRepository,
+        private val preferences: FolioPreferences,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = FolioViewModel(repo, preferences) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = FolioViewModel(repo, quickEntryRepo, preferences) as T
     }
 }
 
-private data class TransientUi(val prefs: UserPrefs, val query: String, val toast: UndoEvent?, val lastId: String?)
+private data class TransientUi(
+    val prefs: UserPrefs,
+    val rules: List<ParserCategoryRule>,
+    val templates: List<QuickTemplateModel>,
+    val query: String,
+    val toast: UndoEvent?,
+    val lastId: String?,
+)

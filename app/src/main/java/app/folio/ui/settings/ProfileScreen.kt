@@ -207,7 +207,7 @@ fun ProfileScreen(
                             icon = FolioIcons.Export,
                             height = 46.dp,
                             cornerRadius = FolioRadii.control,
-                            onClick = { exportLauncher.launch("jiandan-backup-${LocalDate.now()}.jzb") },
+                            onClick = { exportLauncher.launch("shili_backup_${LocalDate.now()}.jzb") },
                             modifier = Modifier.weight(1f),
                         )
                         Row(
@@ -240,7 +240,7 @@ fun ProfileScreen(
 
         item(key = "footer") {
             Text(
-                "简单记账 v1.0 · 复式零和本地账本",
+                "拾厘记账 v1.0 · 复式零和本地账本",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.inkTertiary,
                 modifier = Modifier.fillMaxWidth().padding(vertical = FolioSpacing.xs),

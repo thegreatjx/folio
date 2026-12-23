@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
         )
         val app = application as FolioApp
-        val vmFactory = FolioViewModel.Factory(app.repository, app.preferences)
+        val vmFactory = FolioViewModel.Factory(app.repository, app.quickEntryRepository, app.preferences)
         setContent {
             val vm: FolioViewModel = viewModel(factory = vmFactory)
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -226,16 +226,19 @@ private fun FolioRootScaffold(vm: FolioViewModel, state: FolioUiState) {
             val args = editorArgs ?: EditorLaunchArgs()
             TransactionEditorSheet(
                 accounts = state.accounts,
+                categoryRules = state.categoryRules,
+                quickTemplates = state.quickTemplates,
                 defaultAccountId = state.prefs.lastAccountId,
                 defaultChannel = state.prefs.lastChannel,
                 initialMode = state.prefs.lastComposerMode,
-                seenQuickSamples = state.prefs.seenQuickSamples,
                 initialTabOverride = args.tabOverride,
                 initialSpecialAction = args.specialAction,
                 initialAccountOverride = args.accountOverride,
                 initialDateOverride = args.dateOverride,
                 onModeChanged = vm::setComposerMode,
-                onQuickSampleUsed = vm::markQuickSamplesSeen,
+                onLearnCategoryRule = vm::learnCategoryRule,
+                onSaveTemplate = vm::saveQuickTemplate,
+                onDeleteTemplate = vm::deleteQuickTemplate,
                 onDismiss = { editorArgs = null },
                 onCommit = { drafts, accId, ch, summary, closeAfter ->
                     vm.commitTransactions(drafts, accId, ch, summary)
