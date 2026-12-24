@@ -67,7 +67,7 @@ internal fun FolioOverlayHost(
             onDismiss = onDismissCloudSync,
             onSaveConfig = vm::saveCloudSyncConfig,
             onTestConnection = vm::testCloudConnection,
-            onBackupNow = vm::runCloudBackup,
+            onBackupNow = vm::runCloudBackupWithResult,
             onRestoreLatest = vm::restoreFromCloud,
         )
     }

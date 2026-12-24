@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.AccountSubType
@@ -195,7 +196,7 @@ fun BankCardFace(
             .clip(shape)
             .background(neutralBrush)
             .background(subtleTintBrush)
-            .border(0.6.dp, if (colors.isDark) colors.rimLight else colors.hairline, shape)
+            .border(Dp.Hairline, if (colors.isDark) colors.rimLight else colors.hairline, shape)
             .then(if (onClick != null) Modifier.pressScaleClickable(pressedScale = 0.985f, onClick = onClick) else Modifier),
     ) {
         Column(
@@ -218,13 +219,19 @@ fun BankCardFace(
                             if (onEditName != null) {
                                 Box(
                                     modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.surfaceSubtle)
+                                        .size(40.dp)
                                         .pressScaleClickable(pressedScale = 0.9f, haptic = FolioHaptic.TICK, onClick = onEditName),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(FolioIcons.Edit, "修改名称", Modifier.size(13.dp), colors.inkSecondary)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceSubtle),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(FolioIcons.Edit, "修改名称", Modifier.size(13.dp), colors.inkSecondary)
+                                    }
                                 }
                             }
                         }
@@ -332,7 +339,7 @@ internal fun PfmAccountRow(account: AccountModel, masked: Boolean, onClick: () -
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .pressScaleClickable(pressedScale = 0.985f, onClick = onClick)
+            .rowPressClickable(onClick = onClick)
             .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
         horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
         verticalAlignment = Alignment.CenterVertically,

@@ -108,6 +108,19 @@ fun AiSettingsCard(
                 color = colors.inkSecondary,
             )
 
+            aiState.storageError?.let { storageError ->
+                Text(
+                    storageError,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.danger,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(FolioRadii.chip))
+                        .background(colors.dangerSoft)
+                        .padding(horizontal = FolioSpacing.md, vertical = FolioSpacing.sm),
+                )
+            }
+
             AiInputRow(
                 label = "Base URL",
                 value = baseUrl,

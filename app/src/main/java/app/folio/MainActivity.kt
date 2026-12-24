@@ -150,8 +150,11 @@ private fun FolioRootScaffold(
     val hasLightCanvasOverlay = editorArgs != null || showCloudSync || showAddAccount ||
         importOverlay != null || budgetHubInitialTab != null || aiDraftResult != null ||
         showLedgerManager || activeProfileSubPage != null
-    val onImmersionTab = currentTab in 0..2 && !hasLightCanvasOverlay
-    LaunchedEffect(onImmersionTab) { onStatusIconLightnessChanged(onImmersionTab) }
+    var headerCollapsedByTab by remember { mutableStateOf(mapOf(0 to false, 1 to false, 2 to false, 3 to false)) }
+    val activeHeaderCollapsed = headerCollapsedByTab[currentTab] == true
+    val onImmersionTab = currentTab in 0..3 && !hasLightCanvasOverlay
+    val lightStatusIcons = onImmersionTab && !activeHeaderCollapsed
+    LaunchedEffect(lightStatusIcons) { onStatusIconLightnessChanged(lightStatusIcons) }
     LaunchedEffect(Unit) {
         delay(240L)
         mountedTabs = setOf(0, 1, 2, 3)
@@ -212,6 +215,8 @@ private fun FolioRootScaffold(
                     onSettleReimburse = vm::settleReimbursement,
                     onSettleReimbursePartial = vm::settleReimbursementPartial,
                     onClearHighlight = vm::clearHighlight,
+                    onCreateTag = vm::createTag,
+                    onHeaderCollapsedChange = { collapsed -> headerCollapsedByTab = headerCollapsedByTab + (0 to collapsed) },
                 )
             }
             if (1 in mountedTabs) KeepAliveTabLayer(
@@ -239,6 +244,8 @@ private fun FolioRootScaffold(
                     onSettleReimburse = vm::settleReimbursement,
                     onBuildSummary = vm::buildMarkdownReviewSummary,
                     onShowNotice = vm::showNotice,
+                    onCreateTag = vm::createTag,
+                    onHeaderCollapsedChange = { collapsed -> headerCollapsedByTab = headerCollapsedByTab + (1 to collapsed) },
                 )
             }
             if (2 in mountedTabs) KeepAliveTabLayer(
@@ -263,6 +270,8 @@ private fun FolioRootScaffold(
                     onRefundTx = vm::createRefund,
                     onSettleReimburse = vm::settleReimbursement,
                     onSettleReimbursePartial = vm::settleReimbursementPartial,
+                    onCreateTag = vm::createTag,
+                    onHeaderCollapsedChange = { collapsed -> headerCollapsedByTab = headerCollapsedByTab + (2 to collapsed) },
                 )
             }
             if (3 in mountedTabs) KeepAliveTabLayer(
@@ -279,6 +288,7 @@ private fun FolioRootScaffold(
                     onOpenCloudSync = { showCloudSync = true },
                     onOpenArchivedAccounts = { showArchivedAccounts = true },
                     onOpenSubPage = { page -> activeProfileSubPage = page },
+                    onHeaderCollapsedChange = { collapsed -> headerCollapsedByTab = headerCollapsedByTab + (3 to collapsed) },
                 )
             }
 
@@ -344,8 +354,9 @@ private fun FolioRootScaffold(
                         runBillParse(name, bytes, null)
                     },
                     onExportEncrypted = vm::exportEncryptedBackup,
-                    onImportEncrypted = vm::importEncryptedBackup,
-                    onImportPlainJson = vm::importPlainJsonBackup,
+                    onPreviewPlainJson = vm::previewPlainJsonBackup,
+                    onPreviewEncrypted = vm::previewEncryptedBackup,
+                    onApplyBackupSnapshot = vm::applyBackupSnapshot,
                 )
             }
         }
@@ -381,8 +392,10 @@ private fun FolioToastHost(vm: FolioViewModel, modifier: Modifier = Modifier) {
 
     LaunchedEffect(toastEvent) {
         val event = toastEvent ?: return@LaunchedEffect
-        val action = if (event.undoTxIds.isNotEmpty()) "撤销" else null
-        val res = snackbarHostState.showSnackbar(event.message, action, duration = SnackbarDuration.Short)
+        val hasUndo = event.undoTxIds.isNotEmpty()
+        val action = if (hasUndo) "撤销" else null
+        val duration = if (hasUndo) SnackbarDuration.Long else SnackbarDuration.Short
+        val res = snackbarHostState.showSnackbar(event.message, action, duration = duration)
         if (res == SnackbarResult.ActionPerformed) vm.undoEvent(event)
         vm.clearToast()
     }

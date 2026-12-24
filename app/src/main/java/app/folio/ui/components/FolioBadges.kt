@@ -48,11 +48,16 @@ fun CategoryBadge(
 ) {
     val colors = LocalFolioColors.current
     val catColor = tintOverride ?: colors.categoryColor(iconKey)
-    val scale by animateFloatAsState(
-        if (selected) 1.06f else 1f,
-        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "cat_scale",
-    )
+    val scaleModifier = if (selected) {
+        val scale by animateFloatAsState(
+            1.06f,
+            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            label = "cat_scale",
+        )
+        Modifier.scale(scale)
+    } else {
+        Modifier
+    }
     val shape = RoundedCornerShape(FolioRadii.badge)
     val bgColor = when {
         selected -> catColor
@@ -66,7 +71,7 @@ fun CategoryBadge(
     }
     Box(
         modifier = modifier
-            .scale(scale)
+            .then(scaleModifier)
             .size(size)
             .clip(shape)
             .background(bgColor),
@@ -95,7 +100,7 @@ fun BankBadge(
                 .size(size)
                 .clip(shape)
                 .background(if (onDarkSurface) Color.White.copy(alpha = 0.94f) else colors.surface)
-                .border(0.5.dp, if (onDarkSurface) Color.White.copy(alpha = 0.3f) else colors.hairline, shape),
+                .border(Dp.Hairline, if (onDarkSurface) Color.White.copy(alpha = 0.3f) else colors.hairline, shape),
             contentAlignment = Alignment.Center,
         ) {
             Image(painterResource(logoRes), null, Modifier.size(size * 0.64f), contentScale = ContentScale.Fit)

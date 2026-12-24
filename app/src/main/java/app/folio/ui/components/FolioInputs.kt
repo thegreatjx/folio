@@ -113,6 +113,7 @@ fun LabeledFieldRow(
     modifier: Modifier = Modifier,
     prefix: String? = null,
     numericOnly: Boolean = false,
+    integerOnly: Boolean = false,
 ) {
     val colors = LocalFolioColors.current
     val focusManager = LocalFocusManager.current
@@ -129,12 +130,22 @@ fun LabeledFieldRow(
         if (prefix != null) Text(prefix, style = MaterialTheme.typography.titleSmall, color = colors.accent)
         PlaceholderTextField(
             value = value,
-            onValueChange = { s -> if (!numericOnly || s.all { it.isDigit() || it == '.' || it == '-' }) onValueChange(s) },
+            onValueChange = { s ->
+                when {
+                    integerOnly -> if (s.all { it.isDigit() }) onValueChange(s)
+                    numericOnly -> if (s.all { it.isDigit() || it == '.' || it == '-' }) onValueChange(s)
+                    else -> onValueChange(s)
+                }
+            },
             placeholder = placeholder,
             modifier = Modifier.weight(1f),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = if (numericOnly) FolioTabularFeatures else null),
-            keyboardOptions = if (numericOnly) KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done) else KeyboardOptions.Default,
-            keyboardActions = if (numericOnly) KeyboardActions(onDone = { focusManager.clearFocus() }) else KeyboardActions.Default,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = if (numericOnly || integerOnly) FolioTabularFeatures else null),
+            keyboardOptions = when {
+                integerOnly -> KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done)
+                numericOnly -> KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done)
+                else -> KeyboardOptions.Default
+            },
+            keyboardActions = if (integerOnly || numericOnly) KeyboardActions(onDone = { focusManager.clearFocus() }) else KeyboardActions.Default,
         )
     }
 }

@@ -73,6 +73,8 @@ data class FolioColors(
     val warningSoft: Color,
     val transfer: Color,
     val transferSoft: Color,
+    val immersionPillBg: Color,
+    val immersionPillFg: Color,
     val isDark: Boolean,
 ) {
     fun categoryColor(iconKey: String): Color {
@@ -121,6 +123,8 @@ val LightFolioColors = FolioColors(
     warningSoft = Color(0xFFFFF3E5),
     transfer = Color(0xFF5B6AF0),
     transferSoft = Color(0xFFEEF0FE),
+    immersionPillBg = Color(0xFFFFFFFF),
+    immersionPillFg = Color(0xFF0A4DA2),
     isDark = false,
 )
 
@@ -152,6 +156,8 @@ val DarkFolioColors = FolioColors(
     warningSoft = Color(0x2EF68002),
     transfer = Color(0xFF818CF8),
     transferSoft = Color(0x2E818CF8),
+    immersionPillBg = Color(0xFF1D3557),
+    immersionPillFg = Color(0xFFF2F6FC),
     isDark = true,
 )
 

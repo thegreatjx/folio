@@ -137,26 +137,6 @@ fun LedgerFilterPanel(
                 FilterPill("重置", false, onReset)
             }
         }
-        if (tags.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                tags.forEach { tag ->
-                    val checked = tag.id in filter.tagIds
-                    ColoredTagChip(
-                        name = tag.name,
-                        colorHex = tag.colorHex,
-                        selected = checked,
-                        onClick = {
-                            val next = if (checked) filter.tagIds - tag.id else filter.tagIds + tag.id
-                            onFilterChange(filter.copy(tagIds = next))
-                        },
-                    )
-                }
-            }
-        }
     }
 
     if (showCatSheet) {

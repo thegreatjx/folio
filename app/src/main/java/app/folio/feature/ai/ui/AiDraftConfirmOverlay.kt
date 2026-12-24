@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -96,7 +97,8 @@ fun AiDraftConfirmOverlay(
             .fillMaxSize()
             .background(colors.canvas)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.md, vertical = FolioSpacing.sm),
@@ -121,10 +123,10 @@ fun AiDraftConfirmOverlay(
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
         ) {
             parseResult.globalWarning?.let { warning ->
-                item(key = "global_warning") { DraftWarningBanner(warning) }
+                item(key = "global_warning", contentType = "warning_banner") { DraftWarningBanner(warning) }
             }
             if (drafts.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty_state") {
                     FolioCard {
                         Box(Modifier.fillMaxWidth().padding(FolioSpacing.xxl), Alignment.Center) {
                             Text("暂无待确认草稿，请返回重试", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
@@ -132,7 +134,7 @@ fun AiDraftConfirmOverlay(
                     }
                 }
             }
-            itemsIndexed(drafts, key = { _, item -> item.id }) { idx, item ->
+            itemsIndexed(drafts, key = { _, item -> item.id }, contentType = { _, _ -> "draft_card" }) { idx, item ->
                 val isEditing = editingId == item.id
                 val refundCandidates = remember(item.id, item.action, item.categoryId, item.amount, item.refundKeyword) {
                     if (item.action == AiActionType.REFUND) onFindRefundCandidates(item) else emptyList()

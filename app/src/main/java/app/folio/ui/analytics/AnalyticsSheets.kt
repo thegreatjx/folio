@@ -45,8 +45,8 @@ internal fun CategoryDrilldownSheet(
             }
         } else {
             FolioCard {
-                LazyColumn(Modifier.height((transactions.size * 66).coerceAtMost(380).dp)) {
-                    itemsIndexed(transactions, key = { _, tx -> tx.id }) { idx, tx ->
+                LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    itemsIndexed(transactions, key = { _, tx -> tx.id }, contentType = { _, _ -> "tx_row" }) { idx, tx ->
                         TransactionRow(tx, masked, onClick = { onClickTx(tx) })
                         if (idx < transactions.lastIndex) HairlineDivider(startIndent = ANALYTICS_DIVIDER_INDENT)
                     }

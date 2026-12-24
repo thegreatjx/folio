@@ -22,6 +22,7 @@ import app.folio.ui.components.*
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.LocalPrivacyMode
 import kotlinx.coroutines.launch
 
 private val TAG_COLOR_SWATCHES = listOf(
@@ -35,7 +36,7 @@ fun TagPickerSheet(
     tags: List<TagModel>,
     selectedTagIds: Set<String>,
     onToggleTag: (String) -> Unit,
-    onCreateTag: suspend (String, String) -> Result<TagModel>,
+    onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
@@ -44,7 +45,7 @@ fun TagPickerSheet(
     var pickedColorHex by remember { mutableStateOf(TAG_COLOR_SWATCHES.first()) }
     var err by remember { mutableStateOf<String?>(null) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("选择彩色标签", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
             Text("已选 ${selectedTagIds.size}", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
@@ -63,7 +64,7 @@ fun TagPickerSheet(
             }
         }
 
-        FolioCard {
+        if (onCreateTag != null) FolioCard {
             Column(Modifier.fillMaxWidth().padding(FolioSpacing.md), Arrangement.spacedBy(FolioSpacing.md)) {
                 Text("随手新建标签", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.sm), Alignment.CenterVertically) {
@@ -125,7 +126,7 @@ fun DiscountInputSheet(
     }
     var err by remember { mutableStateOf<String?>(null) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("记录立减 / 优惠", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
             if (initialDiscount.isPositive || input.isNotEmpty()) {
@@ -155,10 +156,11 @@ fun AccountQuickPickerSheet(
     accounts: List<AccountModel>,
     selectedAccountId: String,
     onSelect: (String) -> Unit,
+    masked: Boolean = LocalPrivacyMode.current,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Text("选择资金账户", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
         FolioCard {
             accounts.forEachIndexed { idx, acc ->
@@ -168,7 +170,7 @@ fun AccountQuickPickerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (isSel) colors.softButtonBg else Color.Transparent)
-                        .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK) { onSelect(acc.id); onDismiss() }
+                        .rowPressClickable(haptic = FolioHaptic.TICK) { onSelect(acc.id); onDismiss() }
                         .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
                     horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
                     verticalAlignment = Alignment.CenterVertically,
@@ -191,7 +193,7 @@ fun AccountQuickPickerSheet(
                         money = acc.balance,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (acc.balance.isNegative) colors.danger else colors.inkSecondary,
-                        masked = false,
+                        masked = masked,
                     )
                 }
                 if (idx < accounts.lastIndex) HairlineDivider(startIndent = 64.dp)

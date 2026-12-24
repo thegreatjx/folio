@@ -52,12 +52,16 @@ fun TransactionDetailSheet(
     onSettleReimbursePartial: ((Money, String) -> Unit)? = null,
     tags: List<TagModel> = emptyList(),
     onUpdateTx: ((DraftTransaction, List<String>, () -> Unit) -> Unit)? = null,
+    masked: Boolean = false,
+    onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
 ) {
     var actionMode by remember(tx.id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(tx.id) { mutableStateOf(false) }
     var showPostings by remember(tx.id) { mutableStateOf(false) }
     var proAccountingMode by remember(tx.id) { mutableStateOf(false) }
     var showEditSheet by remember(tx.id) { mutableStateOf(false) }
+    var revealTemporarily by remember(tx.id) { mutableStateOf(false) }
+    val effectiveMasked = masked && !revealTemporarily
 
     if (showEditSheet) {
         EditTransactionSheet(
@@ -67,6 +71,7 @@ fun TransactionDetailSheet(
             refundState = refundState,
             onDismiss = { showEditSheet = false },
             onSave = { draft, tagIds -> onUpdateTx?.invoke(draft, tagIds) { showEditSheet = false; onDismiss() } },
+            onCreateTag = onCreateTag,
         )
         return
     }
@@ -84,7 +89,10 @@ fun TransactionDetailSheet(
     val canEdit = onUpdateTx != null && (tx.kind == TransactionKind.EXPENSE || tx.kind == TransactionKind.INCOME)
 
     FolioBottomSheet(onDismiss) {
-        DetailReceiptCard(tx, timeStr, refundState, reimburseState)
+        DetailReceiptCard(
+            tx = tx, timeStr = timeStr, refundState = refundState, reimburseState = reimburseState,
+            masked = effectiveMasked, onToggleReveal = { revealTemporarily = !revealTemporarily },
+        )
         if (canSettle && actionMode == null) {
             val remaining = reimburseState?.remainingReceivable ?: tx.displayAmount.absolute
             Row(
@@ -92,7 +100,10 @@ fun TransactionDetailSheet(
                     .pressScaleClickable(haptic = FolioHaptic.TICK) { actionMode = "settle" }.padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("待报销 ${remaining.format()} · 点此登记报销入账", style = MaterialTheme.typography.titleSmall, color = LocalFolioColors.current.softButtonText)
+                Text(
+                    if (effectiveMasked) "待报销 •••• · 点此登记报销入账" else "待报销 ${remaining.format()} · 点此登记报销入账",
+                    style = MaterialTheme.typography.titleSmall, color = LocalFolioColors.current.softButtonText,
+                )
                 Icon(FolioIcons.ChevronRight, null, Modifier.size(18.dp), LocalFolioColors.current.softButtonText)
             }
         }
@@ -110,15 +121,22 @@ fun TransactionDetailSheet(
                 onCancel = { actionMode = null },
             )
         }
-        DetailBottomActions(tx, canEdit, canRefund, confirmDelete, refundState, { confirmDelete = it }, { showEditSheet = true }, { actionMode = "refund" }, onDelete)
-        PostingsDisclosureCard(tx, showPostings, proAccountingMode, { showPostings = !showPostings }, { proAccountingMode = it })
+        DetailBottomActions(tx, canEdit, canRefund, confirmDelete, refundState, effectiveMasked, { confirmDelete = it }, { showEditSheet = true }, { actionMode = "refund" }, onDelete)
+        PostingsDisclosureCard(tx, showPostings, proAccountingMode, effectiveMasked, { showPostings = !showPostings }, { proAccountingMode = it })
         Spacer(Modifier.height(FolioSpacing.sm))
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DetailReceiptCard(tx: TransactionItem, timeStr: String, refundState: LinkedRefundState?, reimburseState: LinkedReimburseState?) {
+private fun DetailReceiptCard(
+    tx: TransactionItem,
+    timeStr: String,
+    refundState: LinkedRefundState?,
+    reimburseState: LinkedReimburseState?,
+    masked: Boolean,
+    onToggleReveal: () -> Unit,
+) {
     val colors = LocalFolioColors.current
     FolioCard(cornerRadius = FolioRadii.hero) {
         Column(
@@ -128,15 +146,22 @@ private fun DetailReceiptCard(tx: TransactionItem, timeStr: String, refundState:
         ) {
             CategoryBadge(tx.iconKey, size = 52.dp, iconSize = 24.dp)
             Text(tx.title, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
-            AmountText(
-                money = tx.displayAmount,
-                style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp),
-                color = when { tx.isIncomeDisplay -> colors.income; tx.isExpenseDisplay -> colors.inkPrimary; else -> colors.transfer },
-                showSign = tx.isIncomeDisplay, masked = false,
-            )
-            refundState?.let { RefundSummaryBanner(it) }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
+                modifier = Modifier.pressScaleClickable(pressedScale = 0.97f, haptic = FolioHaptic.TICK, onClick = onToggleReveal),
+            ) {
+                AmountText(
+                    money = tx.displayAmount,
+                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp),
+                    color = when { tx.isIncomeDisplay -> colors.income; tx.isExpenseDisplay -> colors.inkPrimary; else -> colors.transfer },
+                    showSign = tx.isIncomeDisplay, masked = masked,
+                )
+                if (masked) Icon(FolioIcons.Eye, "临时查看金额", Modifier.size(18.dp), colors.inkTertiary)
+            }
+            refundState?.let { RefundSummaryBanner(it, masked) }
             if (tx.kind == TransactionKind.REIMBURSE_ADVANCE && reimburseState != null) {
-                ReimburseSummaryBanner(reimburseState)
+                ReimburseSummaryBanner(reimburseState, masked)
             } else if (tx.reimburseStatus != ReimburseStatus.NONE) {
                 val settled = tx.reimburseStatus == ReimburseStatus.SETTLED
                 Text(
@@ -153,7 +178,12 @@ private fun DetailReceiptCard(tx: TransactionItem, timeStr: String, refundState:
             tx.primaryCategoryName?.let { ReceiptMetaRow("分类", it) }
             ReceiptMetaRow("时间", timeStr)
             if (!tx.note.isNullOrBlank()) ReceiptMetaRow("备注", tx.note)
-            if (tx.discount.isPositive) ReceiptMetaRow("优惠明细", "原价 ${(tx.displayAmount.absolute + tx.discount).format()} · 已享优惠 ${tx.discount.format()}")
+            if (tx.discount.isPositive) {
+                ReceiptMetaRow(
+                    "优惠明细",
+                    if (masked) "原价 •••• · 已享优惠 ••••" else "原价 ${(tx.displayAmount.absolute + tx.discount).format()} · 已享优惠 ${tx.discount.format()}",
+                )
+            }
             if (tx.tags.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Top) {
                     Text("标签", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
@@ -169,13 +199,13 @@ private fun DetailReceiptCard(tx: TransactionItem, timeStr: String, refundState:
 
 @Composable
 private fun DetailBottomActions(
-    tx: TransactionItem, canEdit: Boolean, canRefund: Boolean, confirmDelete: Boolean, refundState: LinkedRefundState?,
+    tx: TransactionItem, canEdit: Boolean, canRefund: Boolean, confirmDelete: Boolean, refundState: LinkedRefundState?, masked: Boolean,
     onConfirmDeleteChange: (Boolean) -> Unit, onEdit: () -> Unit, onRefund: () -> Unit, onDelete: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
     if (confirmDelete) {
         val accName = tx.primaryAccountName ?: "对应账户"
-        val amt = tx.displayAmount.absolute.format()
+        val amt = if (masked) "••••" else tx.displayAmount.absolute.format()
         val body = when (tx.kind) {
             TransactionKind.EXPENSE -> "删除后，实付金额 $amt 将退回「$accName」，本月支出同步减少。删除后可在底部提示中点「撤销」恢复。"
             TransactionKind.INCOME -> "删除后，「$accName」将扣减 $amt，本月收入同步减少。删除后可在底部提示中点「撤销」恢复。"
@@ -187,7 +217,7 @@ private fun DetailBottomActions(
                 Text(body, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                 if (refundState != null && refundState.refundCount > 0) {
                     Text(
-                        "注意：该账单已关联 ${refundState.refundCount} 笔退款（共 ${refundState.refundedAmount.format()}），删除时将一并删除这些退款记录，撤销时可一并恢复。",
+                        "注意：该账单已关联 ${refundState.refundCount} 笔退款（共 ${if (masked) "••••" else refundState.refundedAmount.format()}），删除时将一并删除这些退款记录，撤销时可一并恢复。",
                         style = MaterialTheme.typography.bodySmall, color = colors.warning,
                     )
                 }
@@ -209,7 +239,7 @@ private fun DetailBottomActions(
 }
 
 @Composable
-private fun PostingsDisclosureCard(tx: TransactionItem, expanded: Boolean, proMode: Boolean, onToggleExpand: () -> Unit, onTogglePro: (Boolean) -> Unit) {
+private fun PostingsDisclosureCard(tx: TransactionItem, expanded: Boolean, proMode: Boolean, masked: Boolean, onToggleExpand: () -> Unit, onTogglePro: (Boolean) -> Unit) {
     val colors = LocalFolioColors.current
     FolioCard {
         Column(Modifier.fillMaxWidth()) {
@@ -241,7 +271,7 @@ private fun PostingsDisclosureCard(tx: TransactionItem, expanded: Boolean, proMo
                                 )
                                 Text(p.accountName, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                             }
-                            AmountText(p.amount, style = MaterialTheme.typography.titleSmall, color = if (p.amount.isPositive) colors.income else colors.inkPrimary, showSign = true, masked = false)
+                            AmountText(p.amount, style = MaterialTheme.typography.titleSmall, color = if (p.amount.isPositive) colors.income else colors.inkPrimary, showSign = true, masked = masked)
                         }
                     }
                     Text(if (proMode) "借贷平衡 ✓" else "资金已核对 ✓", style = MaterialTheme.typography.labelSmall, color = colors.income, modifier = Modifier.align(Alignment.End))

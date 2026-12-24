@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +38,8 @@ import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HairlineDivider
 import app.folio.ui.components.PlaceholderTextField
 import app.folio.ui.components.PrimaryActionButton
-import app.folio.ui.components.pressScaleClickable
+import app.folio.ui.components.SoftActionButton
+import app.folio.ui.components.rowPressClickable
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
@@ -57,8 +60,9 @@ fun LedgerManagerSheet(
     var newName by remember { mutableStateOf("") }
     var renamingTarget by remember { mutableStateOf<LedgerModel?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var deletingLedger by remember { mutableStateOf<LedgerModel?>(null) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -163,7 +167,7 @@ fun LedgerManagerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK) {
+                        .rowPressClickable(haptic = FolioHaptic.TICK) {
                             if (!active) onSelectLedger(ledger.id)
                             onDismiss()
                         }
@@ -211,15 +215,35 @@ fun LedgerManagerSheet(
                         },
                     )
                     if (ledgers.size > 1) {
-                        FilterPill(
+                        SoftActionButton(
                             label = "删除",
-                            selected = false,
-                            onClick = { onDeleteLedger(ledger.id) },
+                            onClick = { deletingLedger = ledger },
+                            destructive = true,
+                            height = 32.dp,
                         )
                     }
                 }
             }
         }
         Spacer(Modifier.height(FolioSpacing.sm))
+    }
+
+    deletingLedger?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingLedger = null },
+            title = { Text("确认删除账本「${target.name}」？") },
+            text = { Text("该账本下的所有账户、流水与预算将被删除且不可撤销。") },
+            confirmButton = {
+                TextButton(onClick = { deletingLedger = null; onDeleteLedger(target.id) }) {
+                    Text("确认删除", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingLedger = null }) { Text("取消") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
     }
 }

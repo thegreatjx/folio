@@ -40,7 +40,7 @@ fun DateTimePickerSheet(
     var hour by remember(initial) { mutableIntStateOf(initial.hour) }
     var minute by remember(initial) { mutableIntStateOf(initial.minute) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("选择日期与时间", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
             SoftActionButton("此刻", {
@@ -113,16 +113,23 @@ fun DateTimePickerSheet(
             }
         }
 
-        FolioCard {
-            Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(FolioIcons.Clock, null, Modifier.size(16.dp), colors.accent)
-                    Text("时间", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+        Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            FolioCard {
+                Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(FolioIcons.Clock, null, Modifier.size(16.dp), colors.accent)
+                        Text("时间", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                        TimeUnitStepper(hour, { hour = (hour + 23) % 24 }, { hour = (hour + 1) % 24 })
+                        Text(":", style = MaterialTheme.typography.titleMedium, color = colors.inkTertiary)
+                        TimeUnitStepper(minute, { minute = (minute + 59) % 60 }, { minute = (minute + 1) % 60 })
+                    }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                    TimeUnitStepper(hour, { hour = (hour + 23) % 24 }, { hour = (hour + 1) % 24 })
-                    Text(":", style = MaterialTheme.typography.titleMedium, color = colors.inkTertiary)
-                    TimeUnitStepper(minute, { minute = (minute + 59) % 60 }, { minute = (minute + 1) % 60 })
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                listOf(0, 15, 30, 45).forEach { m ->
+                    FilterPill("%02d分".format(m), minute == m, { minute = m })
                 }
             }
         }
@@ -136,12 +143,22 @@ fun DateTimePickerSheet(
 private fun TimeUnitStepper(value: Int, onDec: () -> Unit, onInc: () -> Unit) {
     val colors = LocalFolioColors.current
     Row(
-        modifier = Modifier.clip(RoundedCornerShape(FolioRadii.chip)).background(colors.surfaceSubtle).padding(horizontal = 4.dp, vertical = 2.dp),
+        modifier = Modifier.clip(RoundedCornerShape(FolioRadii.chip)).background(colors.surfaceSubtle).padding(horizontal = 2.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text("－", style = MaterialTheme.typography.titleSmall, color = colors.inkSecondary, modifier = Modifier.pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onDec).padding(horizontal = 6.dp, vertical = 4.dp))
+        Box(
+            modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 36.dp).pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onDec),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("－", style = MaterialTheme.typography.titleSmall, color = colors.inkSecondary)
+        }
         Text("%02d".format(value), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkPrimary)
-        Text("＋", style = MaterialTheme.typography.titleSmall, color = colors.accent, modifier = Modifier.pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onInc).padding(horizontal = 6.dp, vertical = 4.dp))
+        Box(
+            modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 36.dp).pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onInc),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("＋", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+        }
     }
 }

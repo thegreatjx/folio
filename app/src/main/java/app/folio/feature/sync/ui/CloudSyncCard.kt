@@ -48,8 +48,8 @@ fun CloudSyncCard(
     val colors = LocalFolioColors.current
     val cfg = syncState.config
     val modeBadgeText = if (cfg.encryptionEnabled) "端到端加密" else "明文快照"
-    val modeBadgeBg = if (cfg.encryptionEnabled) colors.warningSoft else colors.incomeSoft
-    val modeBadgeFg = if (cfg.encryptionEnabled) colors.warning else colors.income
+    val modeBadgeBg = if (cfg.encryptionEnabled) colors.incomeSoft else colors.warningSoft
+    val modeBadgeFg = if (cfg.encryptionEnabled) colors.income else colors.warning
 
     FolioCard(modifier = modifier) {
         Column(
@@ -86,7 +86,7 @@ fun CloudSyncCard(
                 if (cfg.isConfigured) {
                     "${cfg.activeProtocolLabel} · ${cfg.remoteHostSummary}"
                 } else {
-                    "支持 WebDAV 与腾讯云 COS / 阿里云 OSS / R2 等通用 S3，默认明文单文件快照防锁死。"
+                    "支持 WebDAV 与腾讯云 COS / 阿里云 OSS / R2 等通用 S3，建议开启端到端加密保护账目隐私。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkSecondary,
@@ -94,6 +94,13 @@ fun CloudSyncCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
+            syncState.storageError?.let { msg ->
+                Text(
+                    msg,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.danger,
+                )
+            }
             syncState.lastSyncAt?.let { ts ->
                 Text(
                     "上次成功同步：${formatSyncTime(ts)}",

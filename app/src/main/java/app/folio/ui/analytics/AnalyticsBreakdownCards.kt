@@ -28,7 +28,7 @@ internal fun TopExpensesCard(items: List<Pair<TransactionItem, Money>>, masked: 
         HairlineDivider()
         items.forEachIndexed { idx, (tx, _) ->
             Row(
-                Modifier.fillMaxWidth().pressScaleClickable(pressedScale = 0.985f) { onClickTx(tx) }.padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
+                Modifier.fillMaxWidth().rowPressClickable(onClick = { onClickTx(tx) }).padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
                 Arrangement.spacedBy(FolioSpacing.md),
                 Alignment.CenterVertically,
             ) {

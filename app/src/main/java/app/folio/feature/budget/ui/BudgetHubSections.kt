@@ -31,7 +31,7 @@ import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HeroAmountText
 import app.folio.ui.components.HeroSurfaceCard
 import app.folio.ui.components.SoftActionButton
-import app.folio.ui.components.pressScaleClickable
+import app.folio.ui.components.rowPressClickable
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
@@ -60,21 +60,30 @@ internal fun TotalBudgetHeroCard(snapshot: BudgetMonthSnapshot, masked: Boolean,
             } else {
                 HeroAmountText(disposable, color = if (disposable.isNegative) colors.danger else colors.inkPrimary, masked = masked)
                 BudgetPaceProgressBar(total.ratio, snapshot.timeProgress, total.status, height = 8.dp, showTodayMarker = snapshot.timeProgress in 0.01f..0.99f)
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
                     Text(
                         "有效预算 ${if (masked) "••••" else total.effectiveLimit.format()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                         color = colors.inkSecondary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "已花净支出 ${if (masked) "••••" else total.spent.format()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                         color = colors.inkSecondary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "待扣 ${if (masked) "••••" else snapshot.pendingRecurringTotal.format()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                         color = if (snapshot.pendingRecurringTotal.isPositive) colors.warning else colors.inkTertiary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (total.hasRolloverDelta) {
@@ -101,7 +110,7 @@ internal fun CategoryBudgetRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onClick)
+            .rowPressClickable(haptic = FolioHaptic.TICK, onClick = onClick)
             .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
         verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
     ) {
@@ -167,7 +176,7 @@ internal fun RecurringRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onEdit)
+            .rowPressClickable(haptic = FolioHaptic.TICK, onClick = onEdit)
             .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
         horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
         verticalAlignment = Alignment.CenterVertically,

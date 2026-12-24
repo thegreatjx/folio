@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,9 +23,11 @@ import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.TransactionKind
 import app.folio.data.repo.AccountModel
+import app.folio.data.repo.TagModel
 import app.folio.data.repo.TransactionItem
 import app.folio.ui.FolioUiState
 import app.folio.ui.components.*
+import app.folio.ui.home.GroupedLedgerRowCard
 import app.folio.ui.home.TransactionDetailSheet
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
@@ -53,6 +55,8 @@ fun AccountsScreen(
     onRefundTx: (TransactionItem, Money, String, String) -> Unit,
     onSettleReimburse: (TransactionItem, Money, String, String?) -> Unit,
     onSettleReimbursePartial: (TransactionItem, Money, String) -> Unit,
+    onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
+    onHeaderCollapsedChange: (Boolean) -> Unit = {},
 ) {
     val colors = LocalFolioColors.current
     val listState = rememberLazyListState()
@@ -81,45 +85,51 @@ fun AccountsScreen(
     }
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        CopilotImmersionHeader(listState = listState, backdropHeight = 256.dp)
+        CopilotImmersionHeader(
+            listState = listState,
+            backdropHeight = 256.dp,
+            onCollapseChanged = onHeaderCollapsedChange,
+        )
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = FolioSpacing.dockBottomClearance),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
+            verticalArrangement = Arrangement.Top,
         ) {
-            item(key = "header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.md, top = FolioSpacing.xs)
-                        .heightIn(min = 48.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("资产", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ImmersionIconButton(
-                            icon = FolioIcons.Search,
-                            onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
-                            contentDescription = "搜索账户",
-                            active = showSearch || searchQuery.isNotEmpty(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onOpenAddAccount),
-                            contentAlignment = Alignment.Center,
-                        ) {
+            item(key = "header", contentType = "header") {
+                Box(Modifier.fillMaxWidth().padding(bottom = FolioSpacing.lg)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.md, top = FolioSpacing.xs)
+                            .heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("资产", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ImmersionIconButton(
+                                icon = FolioIcons.Search,
+                                onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
+                                contentDescription = "搜索账户",
+                                active = showSearch || searchQuery.isNotEmpty(),
+                            )
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.96f)),
+                                    .size(48.dp)
+                                    .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onOpenAddAccount),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(FolioIcons.Plus, "添加账户", Modifier.size(19.dp), Color(0xFF0A4DA2))
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.immersionPillBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(FolioIcons.Plus, "添加账户", Modifier.size(19.dp), colors.immersionPillFg)
+                                }
                             }
                         }
                     }
@@ -127,18 +137,18 @@ fun AccountsScreen(
             }
 
             if (showSearch) {
-                item(key = "search") {
+                item(key = "search", contentType = "search") {
                     SearchBarBox(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         placeholder = "按账户名、银行或尾号搜索...",
-                        modifier = Modifier.padding(horizontal = FolioSpacing.screenHorizontal),
+                        modifier = Modifier.padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal, bottom = FolioSpacing.lg),
                     )
                 }
             }
 
-            item(key = "networth") {
-                Box(Modifier.padding(horizontal = FolioSpacing.screenHorizontal)) {
+            item(key = "networth", contentType = "hero") {
+                Box(Modifier.padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal, bottom = FolioSpacing.lg)) {
                     HeroSurfaceCard {
                         Column(modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl)) {
                             Box(Modifier.fillMaxWidth()) {
@@ -157,18 +167,24 @@ fun AccountsScreen(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.softSecondaryBg)
+                                        .size(44.dp)
                                         .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onToggleHide),
-                                    contentAlignment = Alignment.Center,
+                                    contentAlignment = Alignment.TopEnd,
                                 ) {
-                                    Icon(
-                                        if (masked) FolioIcons.EyeOff else FolioIcons.Eye,
-                                        if (masked) "显示金额" else "隐藏金额",
-                                        Modifier.size(16.dp),
-                                        colors.inkSecondary,
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.softSecondaryBg),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            if (masked) FolioIcons.EyeOff else FolioIcons.Eye,
+                                            if (masked) "显示金额" else "隐藏金额",
+                                            Modifier.size(16.dp),
+                                            colors.inkSecondary,
+                                        )
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(FolioSpacing.lg))
@@ -188,8 +204,8 @@ fun AccountsScreen(
             }
 
             if (sections.isEmpty()) {
-                item(key = "empty_accounts") {
-                    Box(Modifier.padding(horizontal = FolioSpacing.screenHorizontal)) {
+                item(key = "empty_accounts", contentType = "empty_state") {
+                    Box(Modifier.padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal, bottom = FolioSpacing.lg)) {
                         FolioCard {
                             MinimalEmptyState(
                                 title = if (searchQuery.isNotBlank()) "未找到匹配的账户" else "暂无展示中的账户",
@@ -202,19 +218,45 @@ fun AccountsScreen(
                     }
                 }
             } else {
-                items(sections, key = { "group_${it.kind.name}" }) { section ->
-                    AccountGroupCard(
-                        section = section,
-                        masked = masked,
-                        onAccountClick = { detailAccountId = it.id },
-                        modifier = Modifier.padding(horizontal = FolioSpacing.screenHorizontal),
-                    )
+                sections.forEachIndexed { groupIndex, section ->
+                    item(key = "group_hdr_${section.kind.name}", contentType = "group_hdr") {
+                        AccountGroupHeaderRow(
+                            section = section,
+                            masked = masked,
+                            modifier = Modifier.padding(
+                                start = FolioSpacing.screenHorizontal,
+                                end = FolioSpacing.screenHorizontal,
+                                top = if (groupIndex == 0) 0.dp else FolioSpacing.lg,
+                                bottom = FolioSpacing.sm,
+                            ),
+                        )
+                    }
+                    itemsIndexed(
+                        items = section.accounts,
+                        key = { _, acc -> acc.id },
+                        contentType = { _, _ -> "account_row" },
+                    ) { idx, acc ->
+                        GroupedLedgerRowCard(
+                            isFirst = idx == 0,
+                            isLast = idx == section.accounts.lastIndex,
+                            modifier = Modifier.padding(horizontal = FolioSpacing.screenHorizontal),
+                            dividerIndent = ACCOUNTS_DIVIDER_INDENT,
+                        ) {
+                            PfmAccountRow(acc, masked, onClick = { detailAccountId = acc.id })
+                        }
+                    }
                 }
             }
 
             if (hiddenEmptyContactsCount > 0 || showEmptyContacts || state.archivedAccounts.isNotEmpty()) {
-                item(key = "secondary_controls") {
-                    Box(Modifier.padding(horizontal = FolioSpacing.screenHorizontal)) {
+                item(key = "secondary_controls", contentType = "secondary_controls") {
+                    Box(
+                        Modifier.padding(
+                            start = FolioSpacing.screenHorizontal,
+                            end = FolioSpacing.screenHorizontal,
+                            top = if (sections.isEmpty()) 0.dp else FolioSpacing.lg,
+                        ),
+                    ) {
                         FolioCard {
                             val showContactsRow = hiddenEmptyContactsCount > 0 || showEmptyContacts
                             if (showContactsRow) {
@@ -222,7 +264,7 @@ fun AccountsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(50.dp)
-                                        .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK) {
+                                        .rowPressClickable(haptic = FolioHaptic.TICK) {
                                             showEmptyContacts = !showEmptyContacts
                                         }
                                         .padding(horizontal = FolioSpacing.lg),
@@ -249,7 +291,7 @@ fun AccountsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(52.dp)
-                                        .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK) {
+                                        .rowPressClickable(haptic = FolioHaptic.TICK) {
                                             showArchivedSheet = true
                                         }
                                         .padding(horizontal = FolioSpacing.lg),
@@ -281,6 +323,7 @@ fun AccountsScreen(
                 }
             }
         }
+        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 
     detailAccount?.let { acc ->
@@ -307,6 +350,7 @@ fun AccountsScreen(
             tx = tx,
             accounts = state.accounts,
             tags = state.tags,
+            masked = masked,
             refundState = state.refundStates[tx.id],
             reimburseState = state.reimburseStates[tx.id],
             onUpdateTx = onUpdateTx,
@@ -316,6 +360,7 @@ fun AccountsScreen(
             onRefundWithNote = { amount, accId, note -> onRefundTx(tx, amount, accId, note); inspectingTx = null },
             onSettleReimburse = { amt, accId, catId -> onSettleReimburse(tx, amt, accId, catId); inspectingTx = null },
             onSettleReimbursePartial = { amt, accId -> onSettleReimbursePartial(tx, amt, accId); inspectingTx = null },
+            onCreateTag = onCreateTag,
         )
     }
 
@@ -346,37 +391,30 @@ fun AccountsScreen(
 }
 
 @Composable
-private fun AccountGroupCard(
+private fun AccountGroupHeaderRow(
     section: AccountGroupSection,
     masked: Boolean,
-    onAccountClick: (AccountModel) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalFolioColors.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                section.kind.title,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.inkSecondary,
-            )
-            AmountText(
-                money = section.subtotal,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (section.isLiabilityGroup && section.subtotal.isPositive) colors.warning else colors.inkSecondary,
-                masked = masked,
-            )
-        }
-        FolioCard {
-            section.accounts.forEachIndexed { idx, acc ->
-                PfmAccountRow(acc, masked) { onAccountClick(acc) }
-                if (idx < section.accounts.lastIndex) HairlineDivider(startIndent = ACCOUNTS_DIVIDER_INDENT)
-            }
-        }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            section.kind.title,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.inkSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        AmountText(
+            money = section.subtotal,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (section.isLiabilityGroup && section.subtotal.isPositive) colors.warning else colors.inkSecondary,
+            masked = masked,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
     }
 }
 

@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -278,7 +279,7 @@ internal fun SyncPolicySection(
         }
         HairlineDivider(startIndent = FolioSpacing.xl)
         Text(
-            "快照路径：$targetPath 及每日 history 快照",
+            "快照路径：$targetPath 及秒级不可变 history 快照",
             style = MaterialTheme.typography.labelSmall,
             color = colors.inkTertiary,
             modifier = Modifier.padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.md),
@@ -316,14 +317,19 @@ internal fun SyncInputField(
                 modifier = Modifier.weight(1f),
             )
             if (isSecret) {
-                Icon(
-                    if (reveal) FolioIcons.EyeOff else FolioIcons.Eye,
-                    contentDescription = if (reveal) "隐藏" else "显示",
-                    tint = colors.inkTertiary,
+                Box(
                     modifier = Modifier
-                        .size(20.dp)
-                        .pressScaleClickable(pressedScale = 0.9f, haptic = FolioHaptic.TICK) { reveal = !reveal },
-                )
+                        .size(40.dp)
+                        .pressScaleClickable(pressedScale = 0.95f, haptic = FolioHaptic.TICK) { reveal = !reveal },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (reveal) FolioIcons.EyeOff else FolioIcons.Eye,
+                        contentDescription = if (reveal) "隐藏" else "显示",
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

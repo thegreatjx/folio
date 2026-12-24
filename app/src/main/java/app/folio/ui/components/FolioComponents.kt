@@ -16,11 +16,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,7 +77,6 @@ private class PressScaleNode(
     private var graphicsLayer: GraphicsLayer? = null
 
     override fun onAttach() {
-        graphicsLayer = requireGraphicsContext().createGraphicsLayer()
         coroutineScope.launch {
             interactionSource.interactions.collect { interaction ->
                 when (interaction) {
@@ -82,7 +85,7 @@ private class PressScaleNode(
                         launch { alphaAnim.animateTo(pressedAlpha, tween(75)) }
                     }
                     is PressInteraction.Release -> {
-                        performHaptic()
+                        performFolioHaptic(haptic)
                         launch { scaleAnim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessHigh)) }
                         launch { alphaAnim.animateTo(1f, tween(95)) }
                     }
@@ -100,33 +103,35 @@ private class PressScaleNode(
         graphicsLayer = null
     }
 
-    private fun performHaptic() {
-        if (haptic == FolioHaptic.NONE) return
-        val view = currentValueOf(LocalView)
-        when (haptic) {
-            FolioHaptic.TICK -> view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            FolioHaptic.CONFIRM -> {
-                val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
-                else HapticFeedbackConstants.KEYBOARD_TAP
-                view.performHapticFeedback(code)
-            }
-            FolioHaptic.NONE -> Unit
-        }
-    }
-
     override fun ContentDrawScope.draw() {
         val s = scaleAnim.value
         val a = alphaAnim.value
-        val layer = graphicsLayer
-        if ((s == 1f && a == 1f) || layer == null) {
+        if (s == 1f && a == 1f) {
             drawContent()
+        } else if (a >= 1f) {
+            scale(s, s) { this@draw.drawContent() }
         } else {
+            val layer = graphicsLayer ?: requireGraphicsContext().createGraphicsLayer().also { graphicsLayer = it }
             layer.scaleX = s
             layer.scaleY = s
             layer.alpha = a
             layer.record { this@draw.drawContent() }
             drawLayer(layer)
         }
+    }
+}
+
+private fun CompositionLocalConsumerModifierNode.performFolioHaptic(haptic: FolioHaptic) {
+    if (haptic == FolioHaptic.NONE) return
+    val view = currentValueOf(LocalView)
+    when (haptic) {
+        FolioHaptic.TICK -> view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        FolioHaptic.CONFIRM -> {
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+            else HapticFeedbackConstants.KEYBOARD_TAP
+            view.performHapticFeedback(code)
+        }
+        FolioHaptic.NONE -> Unit
     }
 }
 
@@ -143,6 +148,59 @@ fun Modifier.pressScaleClickable(
     onClick = onClick,
 )
 
+private data class RowPressIndication(
+    val haptic: FolioHaptic,
+) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        RowPressNode(interactionSource, haptic)
+}
+
+private class RowPressNode(
+    private val interactionSource: InteractionSource,
+    private val haptic: FolioHaptic,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private val overlayAlpha = Animatable(0f)
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        launch { overlayAlpha.animateTo(1f, tween(70)) }
+                    }
+                    is PressInteraction.Release -> {
+                        performFolioHaptic(haptic)
+                        launch { overlayAlpha.animateTo(0f, tween(110)) }
+                    }
+                    is PressInteraction.Cancel -> {
+                        launch { overlayAlpha.animateTo(0f, tween(110)) }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        val progress = overlayAlpha.value
+        if (progress > 0f) {
+            val overlayColor = if (currentValueOf(LocalFolioColors).isDark) Color(0x14FFFFFF) else Color(0x0A14273D)
+            drawRect(color = overlayColor, alpha = progress)
+        }
+    }
+}
+
+fun Modifier.rowPressClickable(
+    enabled: Boolean = true,
+    haptic: FolioHaptic = FolioHaptic.NONE,
+    onClick: () -> Unit,
+): Modifier = clickable(
+    interactionSource = null,
+    indication = RowPressIndication(haptic),
+    enabled = enabled,
+    onClick = onClick,
+)
+
 @Composable
 fun FolioCard(
     modifier: Modifier = Modifier,
@@ -151,20 +209,20 @@ fun FolioCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val lightShadow = if (!colors.isDark) {
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val lightShadow = if (elevated && !colors.isDark) {
         Modifier.shadow(
-            elevation = if (elevated) 10.dp else 4.dp,
+            elevation = 10.dp,
             shape = shape,
-            ambientColor = Color(0xFF0C2240).copy(alpha = if (elevated) 0.06f else 0.03f),
-            spotColor = Color(0xFF0C2240).copy(alpha = if (elevated) 0.08f else 0.04f),
+            ambientColor = Color(0xFF0C2240).copy(alpha = 0.06f),
+            spotColor = Color(0xFF0C2240).copy(alpha = 0.08f),
         )
     } else Modifier
     Surface(
         modifier = modifier.fillMaxWidth().then(lightShadow),
         shape = shape,
         color = if (elevated && colors.isDark) colors.surfaceElevated else colors.surface,
-        border = BorderStroke(0.5.dp, if (colors.isDark) colors.rimLight else colors.hairline),
+        border = BorderStroke(Dp.Hairline, if (colors.isDark) colors.rimLight else colors.hairline),
         shadowElevation = 0.dp,
     ) {
         Column(content = content)
@@ -178,7 +236,7 @@ fun HeroSurfaceCard(modifier: Modifier = Modifier, content: @Composable ColumnSc
 
 @Composable
 fun HairlineDivider(modifier: Modifier = Modifier, startIndent: Dp = 0.dp) {
-    HorizontalDivider(modifier = modifier.padding(start = startIndent), thickness = 0.5.dp, color = LocalFolioColors.current.hairline)
+    HorizontalDivider(modifier = modifier.padding(start = startIndent), thickness = Dp.Hairline, color = LocalFolioColors.current.hairline)
 }
 
 @Composable
@@ -206,8 +264,14 @@ fun PeriodSwitcherHeader(title: String, onPrev: () -> Unit, onNext: () -> Unit, 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FolioBottomSheet(onDismiss: () -> Unit, cornerRadius: Dp = FolioRadii.sheet, content: @Composable ColumnScope.() -> Unit) {
+fun FolioBottomSheet(
+    onDismiss: () -> Unit,
+    cornerRadius: Dp = FolioRadii.sheet,
+    scrollable: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = LocalFolioColors.current
+    val scrollModifier = if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -215,7 +279,12 @@ fun FolioBottomSheet(onDismiss: () -> Unit, cornerRadius: Dp = FolioRadii.sheet,
         shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = FolioSpacing.screenHorizontal),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .then(scrollModifier)
+                .padding(horizontal = FolioSpacing.screenHorizontal),
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
             content = content,
         )
@@ -272,7 +341,7 @@ fun EditorialSegmentedBar(options: List<String>, selectedIndex: Int, onSelect: (
             val selected = idx == selectedIndex
             val bg by animateColorAsState(
                 when {
-                    selected && onImmersionHeader -> Color.White.copy(alpha = 0.94f)
+                    selected && onImmersionHeader -> colors.immersionPillBg
                     selected -> colors.surfaceElevated
                     else -> Color.Transparent
                 },
@@ -280,7 +349,7 @@ fun EditorialSegmentedBar(options: List<String>, selectedIndex: Int, onSelect: (
             )
             val fg by animateColorAsState(
                 when {
-                    selected && onImmersionHeader -> Color(0xFF0A4DA2)
+                    selected && onImmersionHeader -> colors.immersionPillFg
                     onImmersionHeader -> Color.White.copy(alpha = 0.88f)
                     selected -> colors.inkPrimary
                     else -> colors.inkSecondary
@@ -294,7 +363,7 @@ fun EditorialSegmentedBar(options: List<String>, selectedIndex: Int, onSelect: (
                     .height(32.dp)
                     .clip(innerShape)
                     .background(bg)
-                    .then(if (selected && !onImmersionHeader) Modifier.border(0.5.dp, colors.hairline, innerShape) else Modifier)
+                    .then(if (selected && !onImmersionHeader) Modifier.border(Dp.Hairline, colors.hairline, innerShape) else Modifier)
                     .pressScaleClickable(pressedScale = 0.97f, haptic = FolioHaptic.TICK) { onSelect(idx) },
                 contentAlignment = Alignment.Center,
             ) {

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,13 +41,10 @@ import app.folio.data.repo.AccountModel
 import app.folio.feature.budget.data.SaveRecurringRuleInput
 import app.folio.ui.components.AmountText
 import app.folio.ui.components.EditorialSegmentedBar
-import app.folio.ui.components.FilterPill
 import app.folio.ui.components.FolioCard
-import app.folio.ui.components.HairlineDivider
 import app.folio.ui.components.HeaderIconButton
 import app.folio.ui.components.HeroSurfaceCard
 import app.folio.ui.components.MinimalEmptyState
-import app.folio.ui.components.PrimaryActionButton
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
@@ -126,23 +125,22 @@ fun BudgetHubOverlay(
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
         ) {
             if (tabIdx == 0) {
-                item(key = "total_budget_hero") {
+                item(key = "total_budget_hero", contentType = "budget_hero") {
                     TotalBudgetHeroCard(snapshot, masked) {
                         val tb = snapshot.totalBudget
                         budgetEditor = BudgetEditTarget(true, null, tb?.baseLimit, tb?.rolloverEnabled ?: false)
                     }
                 }
-                item(key = "cat_header") {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                item(key = "cat_header", contentType = "section_header") {
+                    Row(Modifier.fillMaxWidth().padding(top = FolioSpacing.xs), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Text("分类预算 (${snapshot.categoryBudgets.size})", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
-                        FilterPill("添加", true, { budgetEditor = BudgetEditTarget(false, null, null, false) }, leadingIcon = FolioIcons.Plus)
                     }
                 }
                 if (snapshot.categoryBudgets.isEmpty()) {
-                    item(key = "cat_empty") {
+                    item(key = "cat_empty", contentType = "empty_state") {
                         MinimalEmptyState(
                             title = "尚未设置分类预算",
                             subtitle = "为餐饮、购物等分类设置预算，结余或超支可自动滚入下月",
@@ -152,27 +150,28 @@ fun BudgetHubOverlay(
                         )
                     }
                 } else {
-                    item(key = "cat_list") {
+                    itemsIndexed(
+                        items = snapshot.categoryBudgets,
+                        key = { idx, line -> "cat_budget_${line.accountId ?: idx}" },
+                        contentType = { _, _ -> "category_budget_row" },
+                    ) { _, line ->
                         FolioCard {
-                            snapshot.categoryBudgets.forEachIndexed { idx, line ->
-                                val catId = line.accountId
-                                val canRebalance = catId != null &&
-                                    BudgetRebalanceEngine.hasRebalanceableSurplus(snapshot, catId)
-                                CategoryBudgetRow(
-                                    line = line,
-                                    timeProgress = snapshot.timeProgress,
-                                    masked = masked,
-                                    onRebalance = if (canRebalance) ({ rebalanceTargetCatId = catId }) else null,
-                                ) {
-                                    budgetEditor = BudgetEditTarget(false, catId, line.baseLimit, line.rolloverEnabled)
-                                }
-                                if (idx < snapshot.categoryBudgets.lastIndex) HairlineDivider(startIndent = 66.dp)
+                            val catId = line.accountId
+                            val canRebalance = catId != null &&
+                                BudgetRebalanceEngine.hasRebalanceableSurplus(snapshot, catId)
+                            CategoryBudgetRow(
+                                line = line,
+                                timeProgress = snapshot.timeProgress,
+                                masked = masked,
+                                onRebalance = if (canRebalance) ({ rebalanceTargetCatId = catId }) else null,
+                            ) {
+                                budgetEditor = BudgetEditTarget(false, catId, line.baseLimit, line.rolloverEnabled)
                             }
                         }
                     }
                 }
             } else {
-                item(key = "rec_summary") {
+                item(key = "rec_summary", contentType = "recurring_summary") {
                     HeroSurfaceCard {
                         Row(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f), Arrangement.spacedBy(FolioSpacing.xs)) {
@@ -197,7 +196,7 @@ fun BudgetHubOverlay(
                     }
                 }
                 if (recurringSummary.totalCount == 0) {
-                    item(key = "rec_empty") {
+                    item(key = "rec_empty", contentType = "empty_state") {
                         MinimalEmptyState(
                             title = "暂无周期固定支出",
                             subtitle = "添加房租、话费、订阅会员或分期，系统将提前预警并扣除可支配余额",
@@ -208,44 +207,46 @@ fun BudgetHubOverlay(
                     }
                 } else {
                     if (recurringSummary.pending.isNotEmpty()) {
-                        item(key = "pending_section") {
-                            Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                                Text("即将待扣", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
-                                FolioCard {
-                                    recurringSummary.pending.forEachIndexed { idx, occ ->
-                                        RecurringRow(occ, accountMap, masked, { onConfirmRecurring(occ) }) {
-                                            editingRule = occ.rule; showRecurringEditor = true
-                                        }
-                                        if (idx < recurringSummary.pending.lastIndex) HairlineDivider(startIndent = 66.dp)
-                                    }
+                        item(key = "pending_header", contentType = "section_header") {
+                            Text(
+                                "即将待扣",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.padding(top = FolioSpacing.xs),
+                            )
+                        }
+                        items(
+                            items = recurringSummary.pending,
+                            key = { occ -> "pending_${occ.rule.id}_${occ.dueDate}" },
+                            contentType = { "pending_recurring_row" },
+                        ) { occ ->
+                            FolioCard {
+                                RecurringRow(occ, accountMap, masked, { onConfirmRecurring(occ) }) {
+                                    editingRule = occ.rule; showRecurringEditor = true
                                 }
                             }
                         }
                     }
                     if (recurringSummary.paid.isNotEmpty()) {
-                        item(key = "paid_section") {
-                            Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                                Text("本月已扣", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
-                                FolioCard {
-                                    recurringSummary.paid.forEachIndexed { idx, occ ->
-                                        RecurringRow(occ, accountMap, masked, null) {
-                                            editingRule = occ.rule; showRecurringEditor = true
-                                        }
-                                        if (idx < recurringSummary.paid.lastIndex) HairlineDivider(startIndent = 66.dp)
-                                    }
+                        item(key = "paid_header", contentType = "section_header") {
+                            Text(
+                                "本月已扣",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.padding(top = FolioSpacing.xs),
+                            )
+                        }
+                        items(
+                            items = recurringSummary.paid,
+                            key = { occ -> "paid_${occ.rule.id}_${occ.dueDate}" },
+                            contentType = { "paid_recurring_row" },
+                        ) { occ ->
+                            FolioCard {
+                                RecurringRow(occ, accountMap, masked, null) {
+                                    editingRule = occ.rule; showRecurringEditor = true
                                 }
                             }
                         }
-                    }
-                }
-                if (recurringSummary.totalCount > 0) {
-                    item(key = "rec_add_btn") {
-                        PrimaryActionButton(
-                            label = "添加周期固定支出",
-                            icon = FolioIcons.Plus,
-                            onClick = { editingRule = null; showRecurringEditor = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
             }

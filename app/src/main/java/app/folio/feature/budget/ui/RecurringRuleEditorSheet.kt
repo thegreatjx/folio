@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.RecurringRuleSpec
 import app.folio.data.repo.AccountModel
@@ -29,6 +32,7 @@ import app.folio.ui.components.HairlineDivider
 import app.folio.ui.components.LabeledFieldRow
 import app.folio.ui.components.LabeledSwitchRow
 import app.folio.ui.components.PrimaryActionButton
+import app.folio.ui.components.SoftActionButton
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.LocalFolioColors
 import java.time.YearMonth
@@ -58,6 +62,7 @@ fun RecurringRuleEditorSheet(
     var enabled by remember(editing) { mutableStateOf(editing?.enabled ?: true) }
     var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember(editing) { mutableStateOf(false) }
 
     val parsedAmount = Money.parse(amountText)
     val parsedDay = dayText.toIntOrNull()?.coerceIn(1, 31)
@@ -76,7 +81,7 @@ fun RecurringRuleEditorSheet(
             Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                 LabeledFieldRow("名称", name, { name = it; errorMsg = null }, "如：房租 / 话费 / 手机分期")
                 LabeledFieldRow("金额", amountText, { amountText = it; errorMsg = null }, "0.00", prefix = "¥", numericOnly = true)
-                LabeledFieldRow("扣款日", dayText, { if (it.length <= 2) dayText = it }, "1-31", numericOnly = true)
+                LabeledFieldRow("扣款日", dayText, { if (it.length <= 2) dayText = it }, "1-31", integerOnly = true)
                 LabeledFieldRow("截止月(选填)", endMonthText, { endMonthText = it; errorMsg = null }, "如 2027-06（分期用）")
                 LabeledFieldRow("备注(选填)", note, { note = it }, "补充说明")
             }
@@ -126,11 +131,11 @@ fun RecurringRuleEditorSheet(
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
                 if (editing != null) {
-                    FilterPill(
+                    SoftActionButton(
                         label = "删除",
-                        selected = false,
-                        onClick = { onDelete(editing.id); onDismiss() },
-                        modifier = Modifier.align(Alignment.CenterVertically),
+                        onClick = { confirmDelete = true },
+                        destructive = true,
+                        height = 44.dp,
                     )
                 }
                 PrimaryActionButton(
@@ -172,5 +177,24 @@ fun RecurringRuleEditorSheet(
             }
             Spacer(Modifier.height(FolioSpacing.md))
         }
+    }
+
+    if (confirmDelete && editing != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("确认删除固定支出「${editing.name}」？") },
+            text = { Text("删除后该周期扣款规则与后续待扣提醒将被移除且不可恢复，已入账的历史账单不受影响。") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete(editing.id); onDismiss() }) {
+                    Text("确认删除", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
     }
 }

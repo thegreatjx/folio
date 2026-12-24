@@ -114,12 +114,12 @@ fun ParsedEntryCard(
                     Text("待填金额", style = MaterialTheme.typography.labelMedium, color = colors.inkTertiary)
                 }
                 if (onRemove != null) {
-                    Icon(
-                        FolioIcons.Close,
-                        "移除此笔",
-                        Modifier.size(16.dp).pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onRemove),
-                        colors.inkTertiary,
-                    )
+                    Box(
+                        modifier = Modifier.size(40.dp).pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onRemove),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(FolioIcons.Close, "移除此笔", Modifier.size(16.dp), colors.inkTertiary)
+                    }
                 }
             }
             if (expanded) {

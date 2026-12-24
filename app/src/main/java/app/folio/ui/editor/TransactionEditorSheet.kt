@@ -9,8 +9,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,6 +21,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.folio.core.ledger.*
 import app.folio.core.ledger.ai.AiComplexityDetector
 import app.folio.core.ledger.ai.AiComplexitySignal
@@ -71,10 +76,10 @@ fun TransactionEditorSheet(
     val view = LocalView.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val textFocusRequester = remember { FocusRequester() }
-    val today = remember { LocalDate.now() }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val catalog = remember(accounts) { buildEditorCatalog(accounts) }
     val tabLabels = remember { EditorTab.entries.map { it.label } }
-    BackHandler(enabled = true) { keyboardController?.hide(); onDismiss() }
     fun confirmHaptic() {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.KEYBOARD_TAP
         view.performHapticFeedback(code)
@@ -120,6 +125,29 @@ fun TransactionEditorSheet(
         mutableStateOf(if (initialSpecialAction == "REPAYMENT" && initialAccountOverride != null) initialAccountOverride else catalog.liabilityAccounts.firstOrNull()?.id ?: catalog.fundingAccounts.firstOrNull { it.id != primaryAccountId }?.id ?: catalog.fundingAccounts.firstOrNull()?.id ?: "")
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    val hasDraft = smartText.isNotBlank() || exprState.value.isNotEmpty() || note.isNotBlank()
+
+    fun requestClose() {
+        keyboardController?.hide()
+        if (hasDraft) showDiscardConfirm = true else onDismiss()
+    }
+
+    BackHandler(enabled = true) { requestClose() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) today = LocalDate.now()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(primaryAccountId, currentTab, specialAction) {
+        if (currentTab == EditorTab.TRANSFER && (targetAccountId == primaryAccountId || catalog.fundingAccounts.none { it.id == targetAccountId })) {
+            targetAccountId = catalog.fundingAccounts.firstOrNull { it.id != primaryAccountId }?.id ?: ""
+        }
+    }
 
     LaunchedEffect(composerMode) {
         if (composerMode == ComposerMode.TEXT) {
@@ -136,7 +164,7 @@ fun TransactionEditorSheet(
     }
     val isTakeoverMode = aiSignal.tier == AiRoutingTier.TAKEOVER && !forceLocalPreview
     val showSoftReviewPill = aiSignal.tier == AiRoutingTier.SOFT_REVIEW || (aiSignal.tier == AiRoutingTier.TAKEOVER && forceLocalPreview)
-    LaunchedEffect(smartText, catalog.parserAccountHints, catalog.parserCategoryHints, categoryRules) {
+    LaunchedEffect(smartText, catalog.parserAccountHints, catalog.parserCategoryHints, categoryRules, today) {
         if (smartText.isBlank()) { parsedEntries.clear(); parsedForText = ""; return@LaunchedEffect }
         delay(80L)
         val parsed = withContext(Dispatchers.Default) { SmartInputParser.parse(smartText, catalog.parserAccountHints, catalog.parserCategoryHints, primaryAccountId, today, categoryRules) }
@@ -207,7 +235,7 @@ fun TransactionEditorSheet(
     }
 
     Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        EditorTopBar(composerMode, tabLabels, selectedTabIndex, { selectedTabIndex = it; errorMsg = null }, { keyboardController?.hide(); onDismiss() })
+        EditorTopBar(composerMode, tabLabels, selectedTabIndex, { selectedTabIndex = it; errorMsg = null }, { requestClose() })
         AnimatedVisibility(savedBannerText != null, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.xs), Alignment.Center) {
                 Text(savedBannerText.orEmpty(), style = MaterialTheme.typography.labelMedium, color = colors.softButtonText, modifier = Modifier.clip(CircleShape).background(colors.softButtonBg).padding(horizontal = FolioSpacing.lg, vertical = 5.dp))
@@ -268,6 +296,24 @@ fun TransactionEditorSheet(
                 onClearError = { errorMsg = null }, onError = { errorMsg = it }, onSubmit = ::submitKeypad,
             )
         }
+    }
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("放弃当前记账内容？") },
+            text = { Text("当前已输入的内容尚未保存，退出后将丢失。") },
+            confirmButton = {
+                TextButton(onClick = { showDiscardConfirm = false; onDismiss() }) {
+                    Text("放弃退出", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text("保留编辑") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
     }
     EditorMetaSheetHost(showDateTimeSheet, { showDateTimeSheet = false }, chosenDateTime, { chosenDateTime = it; showDateTimeSheet = false }, showTagSheet, tags, selectedTagIds, { id -> selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id }, onCreateTag, { showTagSheet = false }, showDiscountSheet, discount, { showDiscountSheet = false }, { discount = it }, showAccountSheet, catalog.fundingAccounts, primaryAccountId, { primaryAccountId = it }, { showAccountSheet = false })
     if (showTemplateEditor) QuickTemplateEditorSheet(editingTemplate, catalog.expenseCategories, catalog.fundingAccounts, { showTemplateEditor = false; editingTemplate = null }, onSaveTemplate, onDeleteTemplate)

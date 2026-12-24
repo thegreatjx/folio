@@ -39,9 +39,12 @@ import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
 
 @Composable
-fun RefundSummaryBanner(refundState: LinkedRefundState) {
+fun RefundSummaryBanner(refundState: LinkedRefundState, masked: Boolean = false) {
     val colors = LocalFolioColors.current
-    val text = if (refundState.isFullyRefunded) {
+    val text = if (masked) {
+        if (refundState.isFullyRefunded) "已全额退款 •••• · 净支出 ••••"
+        else "原支出 •••• · 已退 •••• · 净支出 ••••"
+    } else if (refundState.isFullyRefunded) {
         "已全额退款 ${refundState.refundedAmount.format()} · 净支出 ¥0.00"
     } else {
         "原支出 ${refundState.originalAmount.format()} · 已退 ${refundState.refundedAmount.format()} · 净支出 ${refundState.netAmount.format()}"
@@ -61,10 +64,10 @@ fun RefundSummaryBanner(refundState: LinkedRefundState) {
 }
 
 @Composable
-fun ReimburseSummaryBanner(reimburseState: LinkedReimburseState) {
+fun ReimburseSummaryBanner(reimburseState: LinkedReimburseState, masked: Boolean = false) {
     val colors = LocalFolioColors.current
     Text(
-        text = "垫付 ${reimburseState.advancedAmount.format()} · 已回款 ${reimburseState.settledAmount.format()} · 待收 ${reimburseState.remainingReceivable.format()}",
+        text = if (masked) "垫付 •••• · 已回款 •••• · 待收 ••••" else "垫付 ${reimburseState.advancedAmount.format()} · 已回款 ${reimburseState.settledAmount.format()} · 待收 ${reimburseState.remainingReceivable.format()}",
         style = MaterialTheme.typography.labelSmall.copy(
             fontWeight = FontWeight.SemiBold,
             fontFeatureSettings = FolioTabularFeatures,

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.ai.AiActionType
@@ -41,6 +46,7 @@ internal fun DraftItemInlineEditor(
     onUpdate: (AiDraftItem) -> Unit,
 ) {
     val colors = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
     var amountText by remember(item.id) { mutableStateOf(item.amount.formatPlainInput()) }
     var noteText by remember(item.id) { mutableStateOf(item.note) }
 
@@ -81,6 +87,8 @@ internal fun DraftItemInlineEditor(
                         Money.parse(filtered)?.takeIf { it.isPositive }?.let { onUpdate(item.copy(amount = it)) }
                     },
                     placeholder = "0.00",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(FolioRadii.control))

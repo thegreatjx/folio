@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.ui.icons.FolioIcons
@@ -83,7 +84,7 @@ fun FloatingNavDock(
                 )
                 .clip(dockShape)
                 .background(colors.surfaceElevated)
-                .border(0.5.dp, if (colors.isDark) colors.rimLight else colors.hairline, dockShape)
+                .border(Dp.Hairline, if (colors.isDark) colors.rimLight else colors.hairline, dockShape)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

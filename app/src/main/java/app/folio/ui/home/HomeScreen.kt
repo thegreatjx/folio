@@ -1,9 +1,12 @@
 package app.folio.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,12 +21,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.LedgerFilterState
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.RecurringOccurrence
+import app.folio.core.ledger.RecurringStatus
 import app.folio.core.ledger.TransactionKind
+import app.folio.data.repo.TagModel
 import app.folio.data.repo.TransactionItem
 import app.folio.feature.budget.ui.HomeBudgetPaceCard
 import app.folio.feature.budget.ui.HomePendingRecurringCard
@@ -61,19 +69,29 @@ fun HomeScreen(
     onSettleReimburse: (TransactionItem, Money, String, String?) -> Unit,
     onSettleReimbursePartial: (TransactionItem, Money, String) -> Unit,
     onClearHighlight: () -> Unit,
+    onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
+    onHeaderCollapsedChange: (Boolean) -> Unit = {},
 ) {
     val colors = LocalFolioColors.current
     val listState = rememberLazyListState()
     var showSearch by remember { mutableStateOf(false) }
     var inspectingTx by remember { mutableStateOf<TransactionItem?>(null) }
     val masked = state.prefs.hideAmounts
-    val today = remember { LocalDate.now() }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val filterActive = state.ledgerFilter.isActive
     val lastInsertedTxId by lastInsertedTxIdFlow.collectAsStateWithLifecycle()
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) today = LocalDate.now()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     BackHandler(enabled = isActiveTab && (showSearch || filterActive)) {
-        showSearch = false
-        onResetFilter()
+        if (showSearch) showSearch = false else onResetFilter()
     }
 
     LaunchedEffect(lastInsertedTxId) {
@@ -92,7 +110,11 @@ fun HomeScreen(
     }
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        CopilotImmersionHeader(listState = listState, backdropHeight = 264.dp)
+        CopilotImmersionHeader(
+            listState = listState,
+            backdropHeight = 264.dp,
+            onCollapseChanged = onHeaderCollapsedChange,
+        )
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
@@ -101,64 +123,102 @@ fun HomeScreen(
                 end = FolioSpacing.screenHorizontal,
                 bottom = FolioSpacing.dockBottomClearance,
             ),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.sectionGap),
+            verticalArrangement = Arrangement.Top,
         ) {
-            item(key = "header") {
-                ImmersionPeriodHeaderRow(
-                    title = "${state.selectedMonth.year}年${state.selectedMonth.monthValue}月",
-                    onPrev = onPrevMonth,
-                    onNext = onNextMonth,
-                ) {
-                    ImmersionIconButton(
-                        icon = FolioIcons.Ledger,
-                        onClick = onOpenLedgerManager,
-                        contentDescription = "切换账本",
-                        active = state.ledgers.size > 1,
-                    )
-                    ImmersionIconButton(FolioIcons.Calendar, onOpenCalendar, "账单日历")
-                    ImmersionIconButton(
-                        icon = FolioIcons.Search,
-                        onClick = { showSearch = !showSearch; if (!showSearch) onResetFilter() },
-                        contentDescription = "搜索与筛选",
-                        active = showSearch || filterActive,
-                    )
+            item(key = "header", contentType = "header") {
+                Box(Modifier.fillMaxWidth().padding(bottom = FolioSpacing.sectionGap)) {
+                    ImmersionPeriodHeaderRow(
+                        title = "${state.selectedMonth.year}年${state.selectedMonth.monthValue}月",
+                        onPrev = onPrevMonth,
+                        onNext = onNextMonth,
+                    ) {
+                        ImmersionIconButton(
+                            icon = FolioIcons.Ledger,
+                            onClick = onOpenLedgerManager,
+                            contentDescription = "切换账本",
+                            active = state.ledgers.size > 1,
+                        )
+                        ImmersionIconButton(FolioIcons.Calendar, onOpenCalendar, "账单日历")
+                        ImmersionIconButton(
+                            icon = FolioIcons.Search,
+                            onClick = { showSearch = !showSearch },
+                            contentDescription = "搜索与筛选",
+                            active = showSearch || filterActive,
+                        )
+                    }
                 }
             }
 
-            if (showSearch || filterActive) {
-                item(key = "search_and_filter") {
-                    Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            if (showSearch) {
+                item(key = "search_and_filter", contentType = "search_filter") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = FolioSpacing.sectionGap),
+                        verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
+                    ) {
                         SearchBarBox(state.ledgerFilter.query, onSearchChange, "搜索备注、分类、标签或银行卡...")
                         LedgerFilterPanel(state.ledgerFilter, state.accounts, state.tags, onFilterChange, onResetFilter)
                     }
                 }
             }
 
+            if (!showSearch && filterActive) {
+                item(key = "active_filter_status", contentType = "filter_status") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = FolioSpacing.xs, end = FolioSpacing.xs, bottom = FolioSpacing.md),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
+                        ) {
+                            Icon(FolioIcons.Sliders, null, Modifier.size(14.dp), colors.inkSecondary)
+                            Text("已启用筛选", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary, maxLines = 1)
+                        }
+                        SoftActionButton("清空筛选", onResetFilter, secondary = true, height = 32.dp)
+                    }
+                }
+            }
+
             if (filterActive) {
-                item(key = "running_totals") { RunningTotalsBar(totals = state.runningTotals, masked = masked) }
-            }
-
-            if (!filterActive) item(key = "hero") {
-                HomeBalanceHeroCard(state = state, masked = masked, onToggleHide = onToggleHide)
-            }
-
-            if (!filterActive && state.budgetSnapshot.totalBudget != null) item(key = "budget_strip") {
-                HomeBudgetPaceCard(snapshot = state.budgetSnapshot, masked = masked, onOpenBudgetHub = { onOpenBudgetHub(0) })
-            }
-
-            if (!filterActive && state.recurringSummary.pending.isNotEmpty()) {
-                item(key = "recurring_pending_card") {
-                    HomePendingRecurringCard(
-                        summary = state.recurringSummary,
+                item(key = "running_totals", contentType = "running_totals") {
+                    RunningTotalsBar(
+                        totals = state.runningTotals,
                         masked = masked,
-                        onConfirmOne = onConfirmRecurring,
-                        onOpenRecurring = { onOpenBudgetHub(1) },
+                        modifier = Modifier.padding(bottom = FolioSpacing.sectionGap),
                     )
                 }
             }
 
+            if (!filterActive) item(key = "hero", contentType = "hero") {
+                Box(Modifier.fillMaxWidth().padding(bottom = FolioSpacing.sectionGap)) {
+                    HomeBalanceHeroCard(state = state, masked = masked, onToggleHide = onToggleHide)
+                }
+            }
+
+            if (!filterActive && state.budgetSnapshot.totalBudget != null) item(key = "budget_strip", contentType = "budget_card") {
+                Box(Modifier.fillMaxWidth().padding(bottom = FolioSpacing.sectionGap)) {
+                    HomeBudgetPaceCard(snapshot = state.budgetSnapshot, masked = masked, onOpenBudgetHub = { onOpenBudgetHub(0) })
+                }
+            }
+
+            if (!filterActive && state.recurringSummary.pending.any { it.status == RecurringStatus.OVERDUE || it.status == RecurringStatus.DUE_TODAY }) {
+                item(key = "recurring_pending_card", contentType = "recurring_card") {
+                    Box(Modifier.fillMaxWidth().padding(bottom = FolioSpacing.sectionGap)) {
+                        HomePendingRecurringCard(
+                            summary = state.recurringSummary,
+                            masked = masked,
+                            onConfirmOne = onConfirmRecurring,
+                            onOpenRecurring = { onOpenBudgetHub(1) },
+                        )
+                    }
+                }
+            }
+
             if (groupedByDate.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty_state") {
                     if (filterActive) {
                         MinimalEmptyState("没找到符合条件的账单", "换个关键词或清空筛选条件再看看", FolioIcons.Search, "重置筛选", onResetFilter)
                     } else {
@@ -166,24 +226,44 @@ fun HomeScreen(
                     }
                 }
             } else {
-                groupedByDate.forEach { (date, dayItems) ->
-                    item(key = "day_$date") {
+                groupedByDate.forEachIndexed { dayIndex, (date, dayItems) ->
+                    item(key = "day_hdr_$date", contentType = "day_header") {
                         val (dayExp, dayInc) = if (filterActive) (Money.ZERO to Money.ZERO) else (state.monthly.dailyTotals[date] ?: (Money.ZERO to Money.ZERO))
-                        DayLedgerSection(
+                        DayLedgerHeaderRow(
                             dateLabel = formatDayHeader(date, today),
                             dayIncome = dayInc,
                             dayExpense = dayExp,
-                            items = dayItems,
                             masked = masked,
-                            highlightTxId = lastInsertedTxId,
-                            refundStates = state.refundStates,
-                            onInspect = { inspectingTx = it },
-                            onDelete = onDeleteTx,
+                            modifier = Modifier.padding(
+                                top = if (dayIndex == 0) 0.dp else FolioSpacing.sectionGap,
+                                bottom = FolioSpacing.sm,
+                            ),
                         )
+                    }
+                    itemsIndexed(
+                        items = dayItems,
+                        key = { _, tx -> tx.id },
+                        contentType = { _, _ -> "tx_row" },
+                    ) { idx, tx ->
+                        val rowBg by animateColorAsState(
+                            targetValue = if (tx.id == lastInsertedTxId) colors.softButtonBg else colors.surface,
+                            animationSpec = tween(500),
+                            label = "row_flash",
+                        )
+                        GroupedLedgerRowCard(isFirst = idx == 0, isLast = idx == dayItems.lastIndex) {
+                            TransactionRow(
+                                item = tx,
+                                masked = masked,
+                                onClick = { inspectingTx = tx },
+                                backgroundColor = rowBg,
+                                refundState = state.refundStates[tx.id],
+                            )
+                        }
                     }
                 }
             }
         }
+        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 
     inspectingTx?.let { tx ->
@@ -191,6 +271,7 @@ fun HomeScreen(
             tx = tx,
             accounts = state.accounts,
             tags = state.tags,
+            masked = masked,
             refundState = state.refundStates[tx.id],
             reimburseState = state.reimburseStates[tx.id],
             onUpdateTx = onUpdateTx,
@@ -200,6 +281,7 @@ fun HomeScreen(
             onRefundWithNote = { amount, accId, note -> onRefundTx(tx, amount, accId, note); inspectingTx = null },
             onSettleReimburse = { amt, accId, catId -> onSettleReimburse(tx, amt, accId, catId); inspectingTx = null },
             onSettleReimbursePartial = { amt, accId -> onSettleReimbursePartial(tx, amt, accId); inspectingTx = null },
+            onCreateTag = onCreateTag,
         )
     }
 }
@@ -208,7 +290,7 @@ fun HomeScreen(
 private fun HomeBalanceHeroCard(state: FolioUiState, masked: Boolean, onToggleHide: () -> Unit) {
     val colors = LocalFolioColors.current
     HeroSurfaceCard {
-        Column(modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                     Text("本月结余", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
@@ -216,13 +298,19 @@ private fun HomeBalanceHeroCard(state: FolioUiState, masked: Boolean, onToggleHi
                 }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.softSecondaryBg)
+                        .size(44.dp)
                         .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onToggleHide),
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.TopEnd,
                 ) {
-                    Icon(if (masked) FolioIcons.EyeOff else FolioIcons.Eye, if (masked) "显示金额" else "隐藏金额", Modifier.size(16.dp), colors.inkSecondary)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.softSecondaryBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(if (masked) FolioIcons.EyeOff else FolioIcons.Eye, if (masked) "显示金额" else "隐藏金额", Modifier.size(16.dp), colors.inkSecondary)
+                    }
                 }
             }
             Spacer(Modifier.height(FolioSpacing.xs))
@@ -240,7 +328,7 @@ private fun HomeBalanceHeroCard(state: FolioUiState, masked: Boolean, onToggleHi
                     }
                 }
             }
-            Spacer(Modifier.height(FolioSpacing.xl))
+            Spacer(Modifier.height(FolioSpacing.md))
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.md)) {
                 HeroSubMetricTile("本月收入", state.monthly.income, colors.income, colors.income, masked, Modifier.weight(1f))
                 HeroSubMetricTile("本月支出", state.monthly.expense, colors.inkPrimary, colors.inkTertiary, masked, Modifier.weight(1f))

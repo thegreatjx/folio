@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -98,21 +99,24 @@ fun HeroAmountText(
         )
         return
     }
-    val (sign, intPart, decPart) = formatMoneyParts(money, false)
-    val charLen = sign.length + 1 + intPart.length + decPart.length
+    val parts = remember(money.minor) { formatMoneyParts(money, false) }
+    val charLen = parts.first.length + 1 + parts.second.length + parts.third.length
     val baseSize = when {
         charLen <= 9 -> 40.sp
         charLen <= 11 -> 34.sp
         charLen <= 13 -> 30.sp
         else -> 26.sp
     }
-    val annotated = buildAnnotatedString {
-        if (sign.isNotEmpty()) {
-            withStyle(SpanStyle(fontSize = baseSize * 0.72f, fontWeight = FontWeight.SemiBold, color = color.copy(alpha = 0.72f))) { append(sign) }
+    val annotated = remember(money.minor, baseSize, color) {
+        val (sign, intPart, decPart) = parts
+        buildAnnotatedString {
+            if (sign.isNotEmpty()) {
+                withStyle(SpanStyle(fontSize = baseSize * 0.72f, fontWeight = FontWeight.SemiBold, color = color.copy(alpha = 0.72f))) { append(sign) }
+            }
+            withStyle(SpanStyle(fontSize = baseSize * 0.55f, fontWeight = FontWeight.SemiBold, baselineShift = BaselineShift(0.20f), color = color.copy(alpha = 0.55f))) { append("¥") }
+            withStyle(SpanStyle(fontSize = baseSize, fontWeight = FontWeight.Bold, letterSpacing = (-1.0).sp)) { append(intPart) }
+            withStyle(SpanStyle(fontSize = baseSize * 0.62f, fontWeight = FontWeight.SemiBold, color = color.copy(alpha = 0.58f))) { append(decPart) }
         }
-        withStyle(SpanStyle(fontSize = baseSize * 0.55f, fontWeight = FontWeight.SemiBold, baselineShift = BaselineShift(0.20f), color = color.copy(alpha = 0.55f))) { append("¥") }
-        withStyle(SpanStyle(fontSize = baseSize, fontWeight = FontWeight.Bold, letterSpacing = (-1.0).sp)) { append(intPart) }
-        withStyle(SpanStyle(fontSize = baseSize * 0.62f, fontWeight = FontWeight.SemiBold, color = color.copy(alpha = 0.58f))) { append(decPart) }
     }
     Text(
         annotated,
@@ -136,25 +140,29 @@ fun AmountText(
     color: Color = LocalFolioColors.current.inkPrimary,
     showSign: Boolean = false,
     masked: Boolean = LocalPrivacyMode.current,
+    softWrap: Boolean = false,
 ) {
     if (masked) {
         Text("••••", modifier, color = color, maxLines = 1, style = style.copy(fontFeatureSettings = FolioTabularFeatures))
         return
     }
-    val (sign, intPart, decPart) = formatMoneyParts(money, showSign)
+    val (sign, intPart, decPart) = remember(money.minor, showSign) { formatMoneyParts(money, showSign) }
     val baseSize = if (style.fontSize != TextUnit.Unspecified) style.fontSize else 16.sp
     val adjustedSize = if (sign.length + 1 + intPart.length + decPart.length > 12 && baseSize >= 15.sp) baseSize * 0.84f else baseSize
-    val annotated = buildAnnotatedString {
-        if (sign.isNotEmpty()) append(sign)
-        withStyle(SpanStyle(fontSize = adjustedSize * 0.76f, color = color.copy(alpha = 0.58f))) { append("¥") }
-        append(intPart)
-        withStyle(SpanStyle(fontSize = adjustedSize * 0.76f, color = color.copy(alpha = 0.58f))) { append(decPart) }
+    val annotated = remember(money.minor, showSign, color, adjustedSize) {
+        buildAnnotatedString {
+            if (sign.isNotEmpty()) append(sign)
+            withStyle(SpanStyle(fontSize = adjustedSize * 0.76f, color = color.copy(alpha = 0.58f))) { append("¥") }
+            append(intPart)
+            withStyle(SpanStyle(fontSize = adjustedSize * 0.76f, color = color.copy(alpha = 0.58f))) { append(decPart) }
+        }
     }
     Text(
         annotated,
         modifier,
         color = color,
         maxLines = 1,
+        softWrap = softWrap,
         style = style.copy(fontSize = adjustedSize, letterSpacing = (-0.4).sp, fontFeatureSettings = FolioTabularFeatures),
     )
 }

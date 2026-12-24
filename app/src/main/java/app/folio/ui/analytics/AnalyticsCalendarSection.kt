@@ -15,8 +15,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.folio.core.ledger.AnalyticsEngine
 import app.folio.core.ledger.Money
+import app.folio.core.ledger.TransactionKind
 import app.folio.data.repo.TransactionItem
 import app.folio.ui.FolioUiState
 import app.folio.ui.components.*
@@ -45,12 +49,27 @@ internal fun HeatmapCalendarSection(
     onQuickAddForDate: (LocalDate) -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    val today = remember { LocalDate.now() }
-    val startMonth = remember { YearMonth.now().minusMonths(24) }
-    val endMonth = remember { YearMonth.now().plusMonths(6) }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) today = LocalDate.now()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val earliestTxMonth = remember(state.allTransactions) {
+        state.allTransactions.minOfOrNull { it.localDate }?.let(YearMonth::from)
+    }
+    val startMonth = remember(earliestTxMonth) {
+        val defaultStart = YearMonth.now().minusMonths(24)
+        if (earliestTxMonth != null) minOf(defaultStart, earliestTxMonth) else defaultStart
+    }
+    val endMonth = remember(today) { YearMonth.from(today).plusMonths(6) }
     val calendarState = rememberCalendarState(startMonth, endMonth, state.selectedMonth, firstDayOfWeek = DayOfWeek.MONDAY)
-    var selectedDate by remember(state.selectedMonth) {
-        mutableStateOf(if (state.selectedMonth == YearMonth.now()) today else state.selectedMonth.atDay(1))
+    var selectedDate by remember(state.selectedMonth, today) {
+        mutableStateOf(if (state.selectedMonth == YearMonth.from(today)) today else state.selectedMonth.atDay(1))
     }
 
     LaunchedEffect(state.selectedMonth) {
@@ -67,10 +86,10 @@ internal fun HeatmapCalendarSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg)) {
         HeroSurfaceCard {
-            Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg), Arrangement.SpaceBetween) {
-                MetricCol("月支出", state.monthly.expense, colors.inkPrimary, masked, align = Alignment.Start)
-                MetricCol("月收入", state.monthly.income, colors.income, masked, align = Alignment.CenterHorizontally)
-                MetricCol("月结余", state.monthly.net, if (state.monthly.net.isNegative) colors.danger else colors.inkPrimary, masked, align = Alignment.End)
+            Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.sm)) {
+                MetricCol("月支出", state.monthly.expense, colors.inkPrimary, masked, modifier = Modifier.weight(1f), align = Alignment.Start)
+                MetricCol("月收入", state.monthly.income, colors.income, masked, modifier = Modifier.weight(1f), align = Alignment.CenterHorizontally)
+                MetricCol("月结余", state.monthly.net, if (state.monthly.net.isNegative) colors.danger else colors.inkPrimary, masked, modifier = Modifier.weight(1f), align = Alignment.End)
             }
         }
 
@@ -156,7 +175,7 @@ internal fun HeatmapCalendarSection(
             }
         }
 
-        val dayTx = remember(state.monthly.transactions, selectedDate) { state.monthly.transactions.filter { it.localDate == selectedDate } }
+        val dayTx = remember(state.monthly.transactions, selectedDate) { state.monthly.transactions.filter { it.localDate == selectedDate && it.kind != TransactionKind.ADJUST } }
         Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xs), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 明细（${dayTx.size} 笔）", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
             SoftActionButton("补记这一天", { onQuickAddForDate(selectedDate) }, icon = FolioIcons.Plus, height = 30.dp)

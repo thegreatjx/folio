@@ -49,8 +49,8 @@ fun HomeBudgetPaceCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onOpenBudgetHub)
-                .padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
+                .padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
         ) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
@@ -76,44 +76,46 @@ fun HomeBudgetPaceCard(
                 ratio = total.ratio,
                 timeProgress = snapshot.timeProgress,
                 status = total.status,
-                height = 8.dp,
+                height = 6.dp,
                 showTodayMarker = snapshot.timeProgress in 0.01f..0.99f,
             )
 
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                val disposableText = if (disposable != null) {
-                    "真实可支配 ${if (masked) "••••" else disposable.format()}"
-                } else ""
-                Text(
-                    disposableText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = FolioTabularFeatures,
-                    ),
-                    color = when {
-                        disposable != null && disposable.isNegative -> colors.danger
-                        else -> colors.inkSecondary
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (snapshot.pendingRecurringTotal.isPositive) {
-                        Text(
-                            "待扣 ${if (masked) "••" else snapshot.pendingRecurringTotal.format()}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
-                            color = colors.warning,
-                        )
-                        Spacer(Modifier.width(FolioSpacing.xs))
-                    } else if (total.hasRolloverDelta) {
-                        Text(
-                            "上月滚入 ${if (masked) "••" else total.rolloverCarryIn.format(showSign = true)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
-                            color = colors.inkTertiary,
-                        )
-                        Spacer(Modifier.width(FolioSpacing.xs))
+            if (disposable != null || snapshot.pendingRecurringTotal.isPositive || total.hasRolloverDelta) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    val disposableText = if (disposable != null) {
+                        "真实可支配 ${if (masked) "••••" else disposable.format()}"
+                    } else ""
+                    Text(
+                        disposableText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = FolioTabularFeatures,
+                        ),
+                        color = when {
+                            disposable != null && disposable.isNegative -> colors.danger
+                            else -> colors.inkSecondary
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (snapshot.pendingRecurringTotal.isPositive) {
+                            Text(
+                                "待扣 ${if (masked) "••" else snapshot.pendingRecurringTotal.format()}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                                color = colors.warning,
+                            )
+                            Spacer(Modifier.width(FolioSpacing.xs))
+                        } else if (total.hasRolloverDelta) {
+                            Text(
+                                "上月滚入 ${if (masked) "••" else total.rolloverCarryIn.format(showSign = true)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                                color = colors.inkTertiary,
+                            )
+                            Spacer(Modifier.width(FolioSpacing.xs))
+                        }
+                        Icon(FolioIcons.ChevronRight, null, Modifier.size(14.dp), colors.inkTertiary)
                     }
-                    Icon(FolioIcons.ChevronRight, null, Modifier.size(14.dp), colors.inkTertiary)
                 }
             }
         }
@@ -127,7 +129,7 @@ fun HomePendingRecurringCard(
     onConfirmOne: (RecurringOccurrence) -> Unit,
     onOpenRecurring: () -> Unit,
 ) {
-    val next = summary.pending.firstOrNull() ?: return
+    val next = summary.pending.firstOrNull { it.status == RecurringStatus.OVERDUE || it.status == RecurringStatus.DUE_TODAY } ?: return
     val colors = LocalFolioColors.current
     val urgencyColor = when (next.status) {
         RecurringStatus.OVERDUE -> colors.danger

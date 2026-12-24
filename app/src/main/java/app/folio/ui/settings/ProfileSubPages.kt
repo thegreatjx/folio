@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.ai.AiConfig
 import app.folio.core.ledger.ai.AiConnectionResult
+import app.folio.data.backup.BackupPreviewInfo
+import app.folio.data.backup.BackupSnapshot
 import app.folio.data.prefs.ThemeMode
 import app.folio.feature.ai.data.AiStoredState
 import app.folio.feature.ai.ui.AiSettingsCard
@@ -61,7 +65,10 @@ import app.folio.ui.theme.LocalFolioColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 enum class ProfileSubPage(val title: String) {
     APPEARANCE("主题与外观"),
@@ -83,8 +90,9 @@ fun ProfileSubPageOverlay(
     onExportPlainJson: suspend () -> ByteArray,
     onStartBillImport: (fileName: String, bytes: ByteArray) -> Unit,
     onExportEncrypted: suspend (String) -> ByteArray,
-    onImportEncrypted: suspend (ByteArray, String) -> Unit,
-    onImportPlainJson: suspend (ByteArray) -> Unit,
+    onPreviewPlainJson: (ByteArray) -> BackupPreviewInfo,
+    onPreviewEncrypted: (ByteArray, String) -> BackupPreviewInfo,
+    onApplyBackupSnapshot: suspend (BackupSnapshot, String) -> Unit,
 ) {
     BackHandler(enabled = true, onBack = onDismiss)
     val colors = LocalFolioColors.current
@@ -121,9 +129,10 @@ fun ProfileSubPageOverlay(
             }
             ProfileSubPage.DATA_BACKUP -> DataBackupSubPage(
                 onExportPlainJson = onExportPlainJson,
-                onImportPlainJson = onImportPlainJson,
                 onExportEncrypted = onExportEncrypted,
-                onImportEncrypted = onImportEncrypted,
+                onPreviewPlainJson = onPreviewPlainJson,
+                onPreviewEncrypted = onPreviewEncrypted,
+                onApplyBackupSnapshot = onApplyBackupSnapshot,
             )
             ProfileSubPage.DATA_TRANSFER -> DataTransferSubPage(
                 onExportPlainCsv = onExportPlainCsv,
@@ -164,12 +173,19 @@ private fun AppearanceSubPage(
     }
 }
 
+private data class PendingRestore(
+    val fileName: String,
+    val preview: BackupPreviewInfo,
+    val successMessage: String,
+)
+
 @Composable
 private fun DataBackupSubPage(
     onExportPlainJson: suspend () -> ByteArray,
-    onImportPlainJson: suspend (ByteArray) -> Unit,
     onExportEncrypted: suspend (String) -> ByteArray,
-    onImportEncrypted: suspend (ByteArray, String) -> Unit,
+    onPreviewPlainJson: (ByteArray) -> BackupPreviewInfo,
+    onPreviewEncrypted: (ByteArray, String) -> BackupPreviewInfo,
+    onApplyBackupSnapshot: suspend (BackupSnapshot, String) -> Unit,
 ) {
     val colors = LocalFolioColors.current
     val context = LocalContext.current
@@ -177,6 +193,7 @@ private fun DataBackupSubPage(
     var passphrase by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf<PendingRestore?>(null) }
 
     fun writeUri(uri: Uri?, producer: suspend () -> ByteArray, successMsg: String, failMsg: String) {
         if (uri == null) return
@@ -198,10 +215,19 @@ private fun DataBackupSubPage(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取所选文件") }
-                withContext(Dispatchers.IO) { onImportPlainJson(bytes) }
-            }.onSuccess { isError = false; statusText = "JSON 快照已恢复，全部账目已更新" }
-                .onFailure { isError = true; statusText = it.message ?: "JSON 恢复失败，请检查文件格式" }
+                withContext(Dispatchers.IO) {
+                    val fileName = queryDisplayName(context, uri, "所选备份文件")
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取所选文件")
+                    fileName to onPreviewPlainJson(bytes)
+                }
+            }.onSuccess { (fileName, preview) ->
+                isError = false
+                statusText = null
+                pendingRestore = PendingRestore(fileName, preview, "JSON 快照已恢复，全部账目已更新")
+            }.onFailure {
+                isError = true
+                statusText = it.message ?: "JSON 解析失败，请检查文件格式"
+            }
         }
     }
     val exportEncLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
@@ -209,12 +235,22 @@ private fun DataBackupSubPage(
     }
     val importEncLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val pwd = passphrase
         scope.launch {
             runCatching {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取备份文件") }
-                withContext(Dispatchers.IO) { onImportEncrypted(bytes, passphrase) }
-            }.onSuccess { isError = false; statusText = "加密备份验证通过，全部账目已恢复" }
-                .onFailure { isError = true; statusText = it.message ?: "解密失败，请检查密码或文件" }
+                withContext(Dispatchers.IO) {
+                    val fileName = queryDisplayName(context, uri, "所选备份文件")
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取备份文件")
+                    fileName to onPreviewEncrypted(bytes, pwd)
+                }
+            }.onSuccess { (fileName, preview) ->
+                isError = false
+                statusText = null
+                pendingRestore = PendingRestore(fileName, preview, "加密备份已恢复，全部账目已更新")
+            }.onFailure {
+                isError = true
+                statusText = it.message ?: "解密失败，请检查密码或文件"
+            }
         }
     }
 
@@ -247,14 +283,14 @@ private fun DataBackupSubPage(
                         Text("加密整库备份与恢复（.jzb）", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     }
                     Text(
-                        "先输入 6 位以上密码，再点击下方按钮打开手机文件管理器选择 .jzb 文件（恢复会覆盖当前本地所有账本数据）。",
+                        "先输入 4 位以上密码，再点击下方按钮打开手机文件管理器选择 .jzb 文件（恢复前会展示备份预览供确认）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
                     PlaceholderTextField(
                         value = passphrase,
                         onValueChange = { passphrase = it },
-                        placeholder = "输入加密/解密密码（至少 6 位）",
+                        placeholder = "输入加密/解密密码（至少 4 位）",
                         textStyle = MaterialTheme.typography.bodyLarge,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier
@@ -263,7 +299,7 @@ private fun DataBackupSubPage(
                             .background(colors.surfaceSubtle)
                             .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
                     )
-                    val ready = passphrase.length >= 6
+                    val ready = passphrase.length >= 4
                     PrimaryActionButton(
                         label = "选择 .jzb 备份文件并恢复",
                         icon = FolioIcons.Import,
@@ -306,7 +342,7 @@ private fun DataBackupSubPage(
                         Text("明文 JSON 整库快照", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     }
                     Text(
-                        "无需密码即可一键导出或覆盖恢复全量账本、账户与流水。",
+                        "无需密码即可导出或恢复全量账本、账户与流水，恢复前会展示备份预览供确认。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
@@ -347,6 +383,52 @@ private fun DataBackupSubPage(
                 }
             }
         }
+    }
+
+    pendingRestore?.let { pending ->
+        val preview = pending.preview
+        val exportedAtText = remember(preview.exportedAt) {
+            Instant.ofEpochMilli(preview.exportedAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+        }
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            containerColor = colors.surfaceElevated,
+            title = { Text("确认恢复这份备份？", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                    Text("文件：${pending.fileName}", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                    Text("导出时间：$exportedAtText", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+                    Text(
+                        "账本 ${preview.ledgerCount} 个 · 账户 ${preview.accountCount} 个 · 账单 ${preview.txCount} 笔",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                    )
+                    Text(
+                        "恢复会覆盖当前本地所有账目，执行前会自动保存一份本地安全备份。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.warning,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRestore = null
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { onApplyBackupSnapshot(preview.snapshot, pending.successMessage) }
+                        }.onSuccess { isError = false; statusText = pending.successMessage }
+                            .onFailure { isError = true; statusText = it.message ?: "备份恢复失败" }
+                    }
+                }) {
+                    Text("确认恢复", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestore = null }) {
+                    Text("取消", color = colors.inkSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -483,14 +565,14 @@ private fun DataTransferSubPage(
     }
 }
 
-private fun queryDisplayName(context: android.content.Context, uri: Uri): String {
+private fun queryDisplayName(context: android.content.Context, uri: Uri, fallback: String = "bill_import"): String {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { return it }
         }
     }
-    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "bill_import"
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: fallback
 }
 
 @Composable

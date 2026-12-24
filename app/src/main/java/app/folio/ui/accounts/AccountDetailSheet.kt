@@ -5,16 +5,23 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.AccountType
@@ -28,6 +35,7 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.LocalPrivacyMode
 
 @Composable
 internal fun AccountDetailSheet(
@@ -45,12 +53,13 @@ internal fun AccountDetailSheet(
 ) {
     val colors = LocalFolioColors.current
     val recent = remember(transactions) { transactions.take(8) }
+    var confirmArchive by remember(account.id) { mutableStateOf(false) }
     FolioBottomSheet(onDismiss) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
         ) {
-            BankCardFace(account = account, masked = masked, onEditName = onRename)
+            BankCardFace(account = account, masked = masked)
 
             AccountActionDock(
                 account = account,
@@ -64,7 +73,7 @@ internal fun AccountDetailSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onRename)
+                        .rowPressClickable(haptic = FolioHaptic.TICK, onClick = onRename)
                         .padding(horizontal = FolioSpacing.lg, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -79,7 +88,7 @@ internal fun AccountDetailSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onArchive)
+                        .rowPressClickable(haptic = FolioHaptic.TICK) { confirmArchive = true }
                         .padding(horizontal = FolioSpacing.lg, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -121,6 +130,25 @@ internal fun AccountDetailSheet(
             Spacer(Modifier.height(FolioSpacing.md))
         }
     }
+
+    if (confirmArchive) {
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            title = { Text("确认隐藏「${account.displayName}」？") },
+            text = { Text("隐藏后不再在资产页显示，历史流水保留且可随时在“已隐藏账户”恢复。") },
+            confirmButton = {
+                TextButton(onClick = { confirmArchive = false; onArchive() }) {
+                    Text("确认隐藏", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmArchive = false }) { Text("取消") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
+    }
 }
 
 @Composable
@@ -138,10 +166,11 @@ internal fun ReconcileAccountSheet(account: AccountModel, onDismiss: () -> Unit,
     }
     val delta = remember(parsedActual, account.balance) { parsedActual?.let { it - account.balance } }
 
-    FolioBottomSheet(onDismiss) {
+    val privacyMasked = LocalPrivacyMode.current
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Text("修改余额 · ${account.displayName}", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
         Text(
-            "直接更新当前${if (isLiability) "待还" else "余额"}，不计入本月收支。当前为 ${if (isLiability) account.balance.absolute.format() else account.balance.format()}。",
+            "直接更新当前${if (isLiability) "待还" else "余额"}，不计入本月收支。当前为 ${if (privacyMasked) "••••" else if (isLiability) account.balance.absolute.format() else account.balance.format()}。",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.inkSecondary,
         )
@@ -180,7 +209,7 @@ internal fun RenameAccountSheet(
     val colors = LocalFolioColors.current
     var nameInput by remember(account.id) { mutableStateOf(account.name) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Text("修改账户名称", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
         Text(
             "修改后资产页与历史流水将同步显示新名称。",
@@ -282,6 +311,7 @@ fun ArchivedAccountsSheet(
 @Composable
 private fun SheetFieldRow(label: String, value: String, placeholder: String, numeric: Boolean, onValueChange: (String) -> Unit) {
     val colors = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
     Row(Modifier.fillMaxWidth().height(54.dp).padding(horizontal = FolioSpacing.lg), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
         Box(Modifier.width(180.dp), Alignment.CenterEnd) {
@@ -291,6 +321,8 @@ private fun SheetFieldRow(label: String, value: String, placeholder: String, num
                 onValueChange = { if (!numeric || it.all { c -> c.isDigit() || c == '.' }) onValueChange(it) },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done) else KeyboardOptions.Default,
+                keyboardActions = if (numeric) KeyboardActions(onDone = { focusManager.clearFocus() }) else KeyboardActions.Default,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary, fontFeatureSettings = FolioTabularFeatures),
             )
         }

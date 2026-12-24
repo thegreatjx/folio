@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.sync.CloudConnectionCheckResult
 import app.folio.core.ledger.sync.CloudSyncConfig
+import app.folio.core.ledger.sync.CloudSyncConflictException
+import app.folio.core.ledger.sync.CloudSyncConflictReason
 import app.folio.feature.sync.data.CloudSyncStoredState
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.FolioHaptic
@@ -55,7 +57,7 @@ fun CloudSyncOverlay(
     onDismiss: () -> Unit,
     onSaveConfig: (CloudSyncConfig) -> Unit,
     onTestConnection: suspend (CloudSyncConfig) -> CloudConnectionCheckResult,
-    onBackupNow: suspend (CloudSyncConfig) -> Unit,
+    onBackupNow: suspend (CloudSyncConfig, Boolean) -> Result<String>,
     onRestoreLatest: suspend (CloudSyncConfig) -> Unit,
 ) {
     BackHandler(enabled = true, onBack = onDismiss)
@@ -66,6 +68,27 @@ fun CloudSyncOverlay(
     var feedbackText by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
+    var pendingConflict by remember { mutableStateOf<CloudSyncConflictException?>(null) }
+
+    val runBackup: (Boolean) -> Unit = { forceOverwrite ->
+        onSaveConfig(draft)
+        feedbackText = null
+        scope.launch {
+            val res = onBackupNow(draft, forceOverwrite)
+            val err = res.exceptionOrNull()
+            when {
+                err is CloudSyncConflictException -> pendingConflict = err
+                err != null -> {
+                    feedbackIsError = true
+                    feedbackText = err.message ?: "云端备份失败"
+                }
+                else -> {
+                    feedbackIsError = false
+                    feedbackText = res.getOrNull()
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -101,6 +124,24 @@ fun CloudSyncOverlay(
             ),
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
         ) {
+            syncState.storageError?.let { storageError ->
+                item(key = "storage_error") {
+                    FolioCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().background(colors.dangerSoft).padding(FolioSpacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
+                        ) {
+                            Text(
+                                "安全存储异常，凭据可能无法加密保存",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.danger,
+                            )
+                            Text(storageError, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                        }
+                    }
+                }
+            }
+
             item(key = "protocol") {
                 ProtocolSelectorCard(
                     selected = draft.protocol,
@@ -192,11 +233,7 @@ fun CloudSyncOverlay(
                                 height = 46.dp,
                                 cornerRadius = FolioRadii.control,
                                 enabled = !syncState.isSyncing && draft.isConfigured && draft.isEncryptionReady,
-                                onClick = {
-                                    onSaveConfig(draft)
-                                    feedbackText = null
-                                    scope.launch { onBackupNow(draft) }
-                                },
+                                onClick = { runBackup(false) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -239,6 +276,46 @@ fun CloudSyncOverlay(
                 }
             }
         }
+    }
+
+    pendingConflict?.let { conflict ->
+        AlertDialog(
+            onDismissRequest = { pendingConflict = null },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Text(
+                    when (conflict.reason) {
+                        CloudSyncConflictReason.EMPTY_LOCAL_VS_REMOTE -> "本机暂无账单"
+                        CloudSyncConflictReason.REMOTE_CHANGED -> "云端快照已更新"
+                    },
+                    color = colors.inkPrimary,
+                )
+            },
+            text = { Text(conflict.userMessage, color = colors.inkSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingConflict = null
+                    onSaveConfig(draft)
+                    feedbackText = null
+                    scope.launch { onRestoreLatest(draft) }
+                }) {
+                    Text("先从云端恢复", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        pendingConflict = null
+                        runBackup(true)
+                    }) {
+                        Text("仍用本机覆盖", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { pendingConflict = null }) {
+                        Text("取消", color = colors.inkSecondary)
+                    }
+                }
+            },
+        )
     }
 
     if (confirmRestore) {

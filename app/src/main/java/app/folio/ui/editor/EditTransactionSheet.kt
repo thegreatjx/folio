@@ -1,23 +1,29 @@
 package app.folio.ui.editor
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.*
@@ -46,6 +52,7 @@ fun EditTransactionSheet(
     refundState: LinkedRefundState?,
     onDismiss: () -> Unit,
     onSave: (DraftTransaction, List<String>) -> Unit,
+    onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
 ) {
     val isExpense = tx.kind == TransactionKind.EXPENSE
     var amountInput by remember(tx.id) { mutableStateOf(tx.displayAmount.absolute.formatPlainInput()) }
@@ -86,9 +93,9 @@ fun EditTransactionSheet(
         }
     }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = FolioSpacing.xs),
+            Modifier.fillMaxWidth().padding(vertical = FolioSpacing.xs),
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
         ) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -97,9 +104,7 @@ fun EditTransactionSheet(
             }
             EditAmountCard(isExpense, amountInput, { amountInput = it; errorMsg = null }, discount, refundState, { showDiscountSheet = true })
             Text("分类", style = MaterialTheme.typography.labelMedium, color = LocalFolioColors.current.inkSecondary)
-            Box(Modifier.fillMaxWidth().height(176.dp)) {
-                EditorCategoryGrid(categories, categoryId, onSelect = { categoryId = it; errorMsg = null })
-            }
+            EditCategoryStaticGrid(categories, categoryId, onSelect = { categoryId = it; errorMsg = null })
             EditMetaFields(accounts, fundingAccounts, accountId, chosenDateTime, selectedTagIds.size, note, { note = it },
                 { showAccountSheet = true }, { showDateSheet = true }, { showTagSheet = true })
             errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = LocalFolioColors.current.danger) }
@@ -112,14 +117,58 @@ fun EditTransactionSheet(
     }
 
     if (showDateSheet) DateTimePickerSheet(chosenDateTime, { showDateSheet = false }) { chosenDateTime = it; showDateSheet = false }
-    if (showTagSheet) TagPickerSheet(tags, selectedTagIds, { id -> selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id }, { _, _ -> Result.failure(IllegalStateException("新建标签请到快速记账页操作")) }) { showTagSheet = false }
+    if (showTagSheet) TagPickerSheet(tags, selectedTagIds, { id -> selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id }, onCreateTag) { showTagSheet = false }
     if (showDiscountSheet) DiscountInputSheet(discount, { showDiscountSheet = false }) { discount = it; showDiscountSheet = false }
     if (showAccountSheet) AccountQuickPickerSheet(fundingAccounts, accountId, { accountId = it; showAccountSheet = false; errorMsg = null }) { showAccountSheet = false }
 }
 
 @Composable
+private fun EditCategoryStaticGrid(
+    categories: List<AccountModel>,
+    selectedCatId: String,
+    onSelect: (String) -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
+        categories.chunked(5).forEach { rowCats ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                rowCats.forEach { cat ->
+                    val isSel = cat.id == selectedCatId
+                    val bgColor by animateColorAsState(if (isSel) colors.categoryColor(cat.iconKey) else colors.surfaceSubtle, label = "category_tile_bg")
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(FolioRadii.control))
+                            .pressScaleClickable(pressedScale = 0.94f, haptic = FolioHaptic.TICK) { onSelect(cat.id) }
+                            .padding(vertical = FolioSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(FolioRadii.cardInner)).background(bgColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(FolioIcons.forKey(cat.iconKey), null, Modifier.size(22.dp), tint = if (isSel) Color.White else colors.inkSecondary)
+                        }
+                        Text(
+                            text = cat.name,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal),
+                            color = if (isSel) colors.inkPrimary else colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                repeat(5 - rowCats.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EditAmountCard(isExpense: Boolean, amountInput: String, onAmountChange: (String) -> Unit, discount: Money, refundState: LinkedRefundState?, onOpenDiscount: () -> Unit) {
     val colors = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
     FolioCard {
         Column(Modifier.fillMaxWidth().padding(FolioSpacing.lg), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
             Text(if (isExpense) "实付金额" else "收入金额", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
@@ -131,7 +180,8 @@ private fun EditAmountCard(isExpense: Boolean, amountInput: String, onAmountChan
                     singleLine = true,
                     textStyle = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = FolioTabularFeatures, color = colors.inkPrimary, textAlign = TextAlign.Start),
                     cursorBrush = SolidColor(colors.accent),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     modifier = Modifier.weight(1f),
                 )
             }

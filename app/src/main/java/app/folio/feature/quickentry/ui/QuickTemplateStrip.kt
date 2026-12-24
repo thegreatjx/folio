@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.Money
 import app.folio.data.repo.AccountModel
@@ -102,7 +105,7 @@ private fun QuickTemplatePill(
             .scale(scale)
             .clip(shape)
             .background(colors.surface)
-            .border(0.5.dp, colors.hairline, shape)
+            .border(Dp.Hairline, colors.hairline, shape)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -150,8 +153,9 @@ fun QuickTemplateEditorSheet(
     var accountId by remember(editing) { mutableStateOf(editing?.accountId) }
     val parsedAmount = Money.parse(amountText)
     val canSave = label.trim().isNotEmpty() && parsedAmount != null && parsedAmount.isPositive && categoryId.isNotEmpty()
+    var confirmDelete by remember(editing) { mutableStateOf(false) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text(if (editing == null) "新增常用模板" else "编辑常用模板", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
             if (editing != null && onDelete != null) {
@@ -162,7 +166,7 @@ fun QuickTemplateEditorSheet(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(colors.dangerSoft)
-                        .pressScaleClickable(haptic = FolioHaptic.TICK) { onDelete(editing.id); onDismiss() }
+                        .pressScaleClickable(haptic = FolioHaptic.TICK) { confirmDelete = true }
                         .padding(horizontal = FolioSpacing.md, vertical = 5.dp),
                 )
             }
@@ -193,5 +197,24 @@ fun QuickTemplateEditorSheet(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(FolioSpacing.sm))
+    }
+
+    if (confirmDelete && editing != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("确认删除模板「${editing.label}」？") },
+            text = { Text("删除后该常用模板不再出现在快捷记账栏，已记录的账单不受影响。") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete(editing.id); onDismiss() }) {
+                    Text("确认删除", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
     }
 }

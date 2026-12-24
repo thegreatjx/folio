@@ -143,7 +143,7 @@ internal fun InteractiveDonutAndRanking(
                         val isSel = idx == selectedIdx
                         val animatedRatio by animateFloatAsState(cat.exactRatio.toFloat().coerceAtLeast(0.03f), spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow), label = "bar_${cat.categoryId}")
                         Column(
-                            modifier = Modifier.fillMaxWidth().background(if (isSel) colors.softButtonBg.copy(alpha = 0.65f) else Color.Transparent).pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK) { if (isSel) onDrilldown(cat) else selectedIdx = idx }.padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
+                            modifier = Modifier.fillMaxWidth().background(if (isSel) colors.softButtonBg.copy(alpha = 0.65f) else Color.Transparent).rowPressClickable(haptic = FolioHaptic.TICK) { if (isSel) onDrilldown(cat) else selectedIdx = idx }.padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
                             verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
                         ) {
                             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.md), Alignment.CenterVertically) {
@@ -154,7 +154,7 @@ internal fun InteractiveDonutAndRanking(
                                 }
                                 Text("${cat.percentInt}%", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkTertiary)
                                 AmountText(cat.amount, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary, masked = masked)
-                                Icon(FolioIcons.ChevronRight, "查看明细", Modifier.size(16.dp).pressScaleClickable(haptic = FolioHaptic.TICK) { onDrilldown(cat) }, colors.inkTertiary)
+                                Icon(FolioIcons.ChevronRight, null, Modifier.size(16.dp), colors.inkTertiary)
                             }
                             BudgetProgressPill(animatedRatio, catColor, Modifier.padding(start = 50.dp), height = 6.dp)
                         }

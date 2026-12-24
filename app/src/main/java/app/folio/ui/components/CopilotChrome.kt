@@ -10,7 +10,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -28,13 +33,32 @@ import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
 
+private fun computeImmersionCollapse(listState: LazyListState, fadeRangePx: Float, minRangePx: Float): Float {
+    val item0 = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 } ?: return 1f
+    val effectiveRange = item0.size.toFloat().coerceAtLeast(minRangePx).coerceAtMost(fadeRangePx)
+    val scrolledPx = (-item0.offset).coerceAtLeast(0).toFloat()
+    return (scrolledPx / effectiveRange).coerceIn(0f, 1f)
+}
+
 @Composable
 fun CopilotImmersionHeader(
     listState: LazyListState,
     modifier: Modifier = Modifier,
     backdropHeight: Dp = 276.dp,
+    onCollapseChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = LocalFolioColors.current
+    val density = LocalDensity.current
+    val fadeRangePx = remember(density) { with(density) { 140.dp.toPx() } }
+    val minRangePx = remember(density) { with(density) { 48.dp.toPx() } }
+    val collapseShiftPx = remember(density) { with(density) { 56.dp.toPx() } }
+    if (onCollapseChanged != null) {
+        val currentCallback by rememberUpdatedState(onCollapseChanged)
+        val collapsed by remember(listState, fadeRangePx, minRangePx) {
+            derivedStateOf { computeImmersionCollapse(listState, fadeRangePx, minRangePx) > 0.65f }
+        }
+        LaunchedEffect(collapsed) { currentCallback(collapsed) }
+    }
     val gradientBrush = remember(
         colors.headerGradientStart,
         colors.headerGradientMid,
@@ -56,13 +80,43 @@ fun CopilotImmersionHeader(
             .fillMaxWidth()
             .height(backdropHeight)
             .graphicsLayer {
-                val collapseFraction = if (listState.firstVisibleItemIndex > 0) 1f
-                else (listState.firstVisibleItemScrollOffset / 240f).coerceIn(0f, 1f)
-                translationY = -collapseFraction * 72.dp.toPx()
-                alpha = 1f - (collapseFraction * 0.65f)
+                val collapseFraction = computeImmersionCollapse(listState, fadeRangePx, minRangePx)
+                translationY = -collapseFraction * collapseShiftPx
+                alpha = 1f - collapseFraction
             }
             .background(gradientBrush),
     )
+}
+
+@Composable
+fun CopilotStatusBarScrim(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalFolioColors.current
+    val density = LocalDensity.current
+    val fadeRangePx = remember(density) { with(density) { 140.dp.toPx() } }
+    val minRangePx = remember(density) { with(density) { 48.dp.toPx() } }
+    val scrimBrush = remember(colors.canvas) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to colors.canvas,
+                0.72f to colors.canvas.copy(alpha = 0.94f),
+                1.00f to Color.Transparent,
+            ),
+        )
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = computeImmersionCollapse(listState, fadeRangePx, minRangePx)
+            }
+            .background(scrimBrush),
+    ) {
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+        Spacer(Modifier.height(14.dp))
+    }
 }
 
 @Composable
@@ -74,7 +128,7 @@ fun ImmersionIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(44.dp)
             .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -83,7 +137,7 @@ fun ImmersionIconButton(
                 .size(34.dp)
                 .clip(CircleShape)
                 .background(if (active) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                .border(Dp.Hairline, Color.White.copy(alpha = 0.22f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription, Modifier.size(18.dp), Color.White)

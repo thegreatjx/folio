@@ -25,6 +25,7 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.LocalPrivacyMode
 
 @Composable
 fun BudgetRebalanceSheet(
@@ -37,10 +38,10 @@ fun BudgetRebalanceSheet(
     val plan = remember(snapshot, targetCategoryId) {
         BudgetRebalanceEngine.buildPlan(snapshot, targetCategoryId)
     }
-    if (plan == null) {
-        onDismiss()
-        return
+    LaunchedEffect(plan) {
+        if (plan == null) onDismiss()
     }
+    if (plan == null) return
 
     var selectedSourceId by remember(plan) { mutableStateOf(plan.candidates.firstOrNull()?.accountId ?: "") }
     val selectedSource = remember(plan, selectedSourceId) {
@@ -62,7 +63,8 @@ fun BudgetRebalanceSheet(
         }.getOrNull()
     }
 
-    FolioBottomSheet(onDismiss) {
+    val masked = LocalPrivacyMode.current
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("调整「${plan.targetName}」预算分配", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
@@ -93,6 +95,7 @@ fun BudgetRebalanceSheet(
                 RebalanceCandidateRow(
                     candidate = candidate,
                     selected = candidate.accountId == selectedSource?.accountId,
+                    masked = masked,
                     onClick = {
                         selectedSourceId = candidate.accountId
                         errorMsg = null
@@ -114,10 +117,10 @@ fun BudgetRebalanceSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                 val fillGap = Money(minOf(plan.deficitAmount.minor, src.availableSurplus.minor))
                 if (fillGap.isPositive) {
-                    FilterPill("补齐建议 ${fillGap.format()}", false, { amountText = fillGap.formatPlainInput(); errorMsg = null })
+                    FilterPill(if (masked) "补齐建议 ••••" else "补齐建议 ${fillGap.format()}", false, { amountText = fillGap.formatPlainInput(); errorMsg = null })
                 }
                 if (src.availableSurplus.minor > fillGap.minor) {
-                    FilterPill("全部余量 ${src.availableSurplus.format()}", false, { amountText = src.availableSurplus.formatPlainInput(); errorMsg = null })
+                    FilterPill(if (masked) "全部余量 ••••" else "全部余量 ${src.availableSurplus.format()}", false, { amountText = src.availableSurplus.formatPlainInput(); errorMsg = null })
                 }
             }
         }
@@ -126,8 +129,8 @@ fun BudgetRebalanceSheet(
             val srcName = selectedSource?.name ?: ""
             FolioCard {
                 Column(Modifier.fillMaxWidth().padding(FolioSpacing.lg), Arrangement.spacedBy(6.dp)) {
-                    PreviewDeltaLine(srcName, alloc.fromOldBaseLimit, alloc.fromNewBaseLimit, isTarget = false)
-                    PreviewDeltaLine(plan.targetName, alloc.toOldBaseLimit, alloc.toNewBaseLimit, isTarget = true)
+                    PreviewDeltaLine(srcName, alloc.fromOldBaseLimit, alloc.fromNewBaseLimit, isTarget = false, masked = masked)
+                    PreviewDeltaLine(plan.targetName, alloc.toOldBaseLimit, alloc.toNewBaseLimit, isTarget = true, masked = masked)
                     Text("月度总预算恒定 ✓", style = MaterialTheme.typography.labelSmall, color = colors.income)
                 }
             }
@@ -160,6 +163,7 @@ fun BudgetRebalanceSheet(
 private fun RebalanceCandidateRow(
     candidate: BudgetRebalanceCandidate,
     selected: Boolean,
+    masked: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
@@ -179,13 +183,13 @@ private fun RebalanceCandidateRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(candidate.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "预算 ${candidate.currentBaseLimit.format()} · 已花 ${candidate.spent.format()}",
+                if (masked) "预算 •••• · 已花 ••••" else "预算 ${candidate.currentBaseLimit.format()} · 已花 ${candidate.spent.format()}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                 color = colors.inkSecondary,
             )
         }
         Text(
-            "可调 ${candidate.availableSurplus.format()}",
+            if (masked) "可调 ••••" else "可调 ${candidate.availableSurplus.format()}",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
             color = colors.income,
         )
@@ -193,12 +197,12 @@ private fun RebalanceCandidateRow(
 }
 
 @Composable
-private fun PreviewDeltaLine(name: String, oldLimit: Money, newLimit: Money, isTarget: Boolean) {
+private fun PreviewDeltaLine(name: String, oldLimit: Money, newLimit: Money, isTarget: Boolean, masked: Boolean) {
     val colors = LocalFolioColors.current
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(name, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
         Text(
-            "${oldLimit.format()} → ${newLimit.format()}",
+            if (masked) "•••• → ••••" else "${oldLimit.format()} → ${newLimit.format()}",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
             color = if (isTarget) colors.accent else colors.inkSecondary,
         )

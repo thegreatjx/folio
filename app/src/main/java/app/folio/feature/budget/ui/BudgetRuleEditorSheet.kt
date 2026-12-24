@@ -13,14 +13,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -32,6 +40,7 @@ import app.folio.ui.components.FolioBottomSheet
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.LabeledSwitchRow
 import app.folio.ui.components.PrimaryActionButton
+import app.folio.ui.components.SoftActionButton
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
@@ -64,8 +73,10 @@ fun BudgetRuleEditorSheet(
     var rolloverEnabled by remember(initialRollover) { mutableStateOf(initialRollover) }
     val parsed = Money.parse(input)
     val canSave = parsed != null && parsed.isPositive && (isTotalBudget || selectedCatId.isNotBlank())
+    val focusManager = LocalFocusManager.current
+    var confirmDelete by remember { mutableStateOf(false) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Text(
             when {
                 isTotalBudget -> "月度总预算"
@@ -96,7 +107,7 @@ fun BudgetRuleEditorSheet(
                 .fillMaxWidth()
                 .clip(fieldShape)
                 .background(colors.surface)
-                .border(0.5.dp, colors.hairline, fieldShape)
+                .border(Dp.Hairline, colors.hairline, fieldShape)
                 .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
             Arrangement.spacedBy(FolioSpacing.sm),
             Alignment.CenterVertically,
@@ -107,6 +118,8 @@ fun BudgetRuleEditorSheet(
                 onValueChange = { if (it.all { ch -> ch.isDigit() || ch == '.' }) input = it },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.weight(1f),
                 textStyle = MaterialTheme.typography.headlineMedium.copy(
                     color = colors.inkPrimary,
@@ -144,18 +157,20 @@ fun BudgetRuleEditorSheet(
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
             if (isTotalBudget && initialLimit != null && onDeleteTotal != null) {
-                FilterPill(
+                SoftActionButton(
                     label = "关闭预算",
-                    selected = false,
-                    onClick = { onDeleteTotal(); onDismiss() },
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.weight(1f),
+                    destructive = true,
+                    height = 44.dp,
                 )
             } else if (!isTotalBudget && initialCategoryId != null && onDeleteCategory != null) {
-                FilterPill(
+                SoftActionButton(
                     label = "删除预算",
-                    selected = false,
-                    onClick = { onDeleteCategory(initialCategoryId); onDismiss() },
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.weight(1f),
+                    destructive = true,
+                    height = 44.dp,
                 )
             }
             PrimaryActionButton(
@@ -171,5 +186,35 @@ fun BudgetRuleEditorSheet(
             )
         }
         Spacer(Modifier.height(FolioSpacing.sm))
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (isTotalBudget) "确认关闭月度预算？" else "确认删除该分类预算？") },
+            text = {
+                Text(
+                    if (isTotalBudget) "关闭后将不再统计月度总预算额度，已记录的账单不受影响，之后可重新开启。"
+                    else "删除后该分类将不再设置预算上限，已有流水与统计不受影响。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        if (isTotalBudget) onDeleteTotal?.invoke() else initialCategoryId?.let { onDeleteCategory?.invoke(it) }
+                        onDismiss()
+                    },
+                ) {
+                    Text(if (isTotalBudget) "确认关闭" else "确认删除", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
     }
 }

@@ -7,16 +7,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.AccountSubType
@@ -38,7 +45,6 @@ import app.folio.ui.theme.LocalFolioColors
 internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInput) -> Unit) {
     val colors = LocalFolioColors.current
     var step by remember { mutableIntStateOf(1) }
-    BackHandler(enabled = true) { if (step == 2) step = 1 else onDismiss() }
     var search by remember { mutableStateOf("") }
     var groupIdx by remember { mutableIntStateOf(0) }
     var chosenPreset by remember { mutableStateOf<BankPreset?>(null) }
@@ -53,6 +59,15 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
     var includeInNetWorth by remember { mutableStateOf(true) }
     var setAsDefault by remember { mutableStateOf(false) }
     var accountNote by remember { mutableStateOf("") }
+    var showDiscardDraft by remember { mutableStateOf(false) }
+    val hasStep2Draft = cardLast4.isNotBlank() || balanceInput.isNotBlank() || limitInput.isNotBlank() || accountNote.isNotBlank()
+
+    fun requestBack() {
+        if (step == 2 && hasStep2Draft) showDiscardDraft = true
+        else if (step == 2) step = 1
+        else onDismiss()
+    }
+    BackHandler(enabled = true) { requestBack() }
 
     val groupLabels = remember { InstitutionGroup.entries.map { it.label } }
     val popularRows = remember { BankCatalog.popularBanks.chunked(3) }
@@ -65,9 +80,9 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
         step = 2
     }
 
-    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(colors.canvas).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = FolioSpacing.md), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            HeaderIconButton(if (step == 1) FolioIcons.Close else FolioIcons.ChevronLeft, { if (step == 1) onDismiss() else step = 1 }, if (step == 1) "关闭" else "上一步")
+            HeaderIconButton(if (step == 1) FolioIcons.Close else FolioIcons.ChevronLeft, { requestBack() }, if (step == 1) "关闭" else "上一步")
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
                 Text(if (step == 1) "选择开户行或账户" else "填写账户信息", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -175,16 +190,16 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
                 FolioCard {
                     FormFieldRow("账户名称", alias, "如：招行工资卡", false) { alias = it }
                     HairlineDivider(startIndent = FolioSpacing.lg)
-                    FormFieldRow("卡号尾号(选填)", cardLast4, "4位数字，如 6228", true) { if (it.length <= 4) cardLast4 = it }
+                    FormFieldRow("卡号尾号(选填)", cardLast4, "4位数字，如 6228", true, integerOnly = true) { if (it.length <= 4) cardLast4 = it }
                     HairlineDivider(startIndent = FolioSpacing.lg)
                     FormFieldRow(if (isLiabilityForm) "当前已用待还" else "当前余额", balanceInput, "0.00", true) { balanceInput = it }
                     if (isLiabilityForm) {
                         HairlineDivider(startIndent = FolioSpacing.lg)
                         FormFieldRow("信用总额度", limitInput, "30000", true) { limitInput = it }
                         HairlineDivider(startIndent = FolioSpacing.lg)
-                        FormFieldRow("每月账单日", billingDay, "1-28", true) { if (it.length <= 2) billingDay = it }
+                        FormFieldRow("每月账单日", billingDay, "1-28", true, integerOnly = true) { if (it.length <= 2) billingDay = it }
                         HairlineDivider(startIndent = FolioSpacing.lg)
-                        FormFieldRow("每月还款日", repaymentDay, "1-28", true) { if (it.length <= 2) repaymentDay = it }
+                        FormFieldRow("每月还款日", repaymentDay, "1-28", true, integerOnly = true) { if (it.length <= 2) repaymentDay = it }
                         Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.sm), Arrangement.End) {
                             FilterPill("还款日 = 账单日 + 20 天", false, {
                                 val bd = billingDay.toIntOrNull()?.coerceIn(1, 28) ?: 10
@@ -230,12 +245,31 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
             }
         }
     }
+
+    if (showDiscardDraft) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDraft = false },
+            title = { Text("放弃当前填写的账户信息？") },
+            text = { Text("账户尚未保存，确定返回上一步重新选择银行或账户类型吗？") },
+            confirmButton = {
+                TextButton(onClick = { showDiscardDraft = false; step = 1 }) {
+                    Text("返回上一步", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDraft = false }) { Text("继续填写") }
+            },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+        )
+    }
 }
 
 @Composable
 private fun BankPickRow(bank: BankPreset, onClick: () -> Unit) {
     val colors = LocalFolioColors.current
-    Row(Modifier.fillMaxWidth().height(58.dp).pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onClick).padding(horizontal = FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(58.dp).rowPressClickable(haptic = FolioHaptic.TICK, onClick = onClick).padding(horizontal = FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md), Alignment.CenterVertically) {
         BankBadge(bank.monogram, bank.brandColor, size = 38.dp, fontSize = 15.sp, bankCode = bank.code)
         Column(Modifier.weight(1f)) {
             Text(bank.shortName, style = MaterialTheme.typography.bodyLarge, color = colors.inkPrimary)
@@ -246,17 +280,33 @@ private fun BankPickRow(bank: BankPreset, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FormFieldRow(label: String, value: String, placeholder: String, numeric: Boolean, onValueChange: (String) -> Unit) {
+private fun FormFieldRow(label: String, value: String, placeholder: String, numeric: Boolean, integerOnly: Boolean = false, onValueChange: (String) -> Unit) {
     val colors = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
     Row(Modifier.fillMaxWidth().height(54.dp).padding(horizontal = FolioSpacing.lg), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
         Box(Modifier.width(180.dp), Alignment.CenterEnd) {
             if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = colors.inkTertiary)
             BasicTextField(
                 value = value,
-                onValueChange = { if (!numeric || it.all { c -> c.isDigit() || c == '.' }) onValueChange(it) },
+                onValueChange = { raw ->
+                    when {
+                        !numeric -> onValueChange(raw)
+                        integerOnly && raw.all { c -> c.isDigit() } -> onValueChange(raw)
+                        !integerOnly && raw.all { c -> c.isDigit() || c == '.' } -> onValueChange(raw)
+                    }
+                },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = when {
+                        integerOnly -> KeyboardType.Number
+                        numeric -> KeyboardType.Decimal
+                        else -> KeyboardType.Text
+                    },
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary, fontFeatureSettings = FolioTabularFeatures),
             )
         }

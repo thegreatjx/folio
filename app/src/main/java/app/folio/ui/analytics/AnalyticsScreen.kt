@@ -6,22 +6,26 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.*
+import app.folio.data.repo.TagModel
 import app.folio.data.repo.TransactionItem
 import app.folio.feature.ai.ui.AnalyticsSummaryCopyRow
 import app.folio.ui.AnalyticsUiState
 import app.folio.ui.FolioUiState
 import app.folio.ui.components.*
 import app.folio.ui.home.TransactionDetailSheet
+import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
@@ -50,6 +54,8 @@ fun AnalyticsScreen(
     onSettleReimburse: (TransactionItem, Money, String, String?) -> Unit,
     onBuildSummary: (isYear: Boolean) -> String,
     onShowNotice: (String) -> Unit,
+    onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
+    onHeaderCollapsedChange: (Boolean) -> Unit = {},
 ) {
     val colors = LocalFolioColors.current
     val listState = rememberLazyListState()
@@ -79,7 +85,11 @@ fun AnalyticsScreen(
     val canStep = showCalendar || analyticsState.analyticsPeriodKind != AnalyticsPeriodKind.ALL
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        CopilotImmersionHeader(listState = listState, backdropHeight = 264.dp)
+        CopilotImmersionHeader(
+            listState = listState,
+            backdropHeight = 264.dp,
+            onCollapseChanged = onHeaderCollapsedChange,
+        )
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
@@ -90,7 +100,7 @@ fun AnalyticsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.sectionGap),
         ) {
-            item(key = "header") {
+            item(key = "header", contentType = "header") {
                 ImmersionPeriodHeaderRow(
                     title = periodTitle,
                     onPrev = { if (showCalendar) onPrevMonth() else onStepPeriod(-1) },
@@ -109,8 +119,8 @@ fun AnalyticsScreen(
             }
 
             if (!showCalendar && report != null) {
-                item(key = "overview") { PeriodOverviewCard(report, masked) }
-                item(key = "period_strip") {
+                item(key = "overview", contentType = "overview") { PeriodOverviewCard(report, masked) }
+                item(key = "period_strip", contentType = "period_filter") {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                         AnalyticsPeriodKind.entries.forEach { kind ->
                             FilterPill(kind.label, analyticsState.analyticsPeriodKind == kind, {
@@ -119,16 +129,13 @@ fun AnalyticsScreen(
                         }
                     }
                 }
-                item(key = "copy_summary") {
-                    AnalyticsSummaryCopyRow(onBuildSummary = onBuildSummary, onCopied = onShowNotice)
-                }
-                item(key = "flow_switch") {
+                item(key = "flow_switch", contentType = "flow_filter") {
                     Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                         FilterPill("支出 ${if (masked) "••••" else report.expense.format()}", flowKindIdx == 0, { flowKindIdx = 0 })
                         FilterPill("收入 ${if (masked) "••••" else report.income.format()}", flowKindIdx == 1, { flowKindIdx = 1 })
                     }
                 }
-                item(key = "donut") {
+                item(key = "donut", contentType = "donut") {
                     val isIncome = flowKindIdx == 1
                     InteractiveDonutAndRanking(
                         title = if (isIncome) "收入构成" else "支出构成",
@@ -139,19 +146,44 @@ fun AnalyticsScreen(
                         onDrilldown = { drilldownSlice = it to isIncome },
                     )
                 }
-                item(key = "trend") { CashflowTrendCard(report, masked) }
-                item(key = "networth_trend") { NetWorthTrendCard(analyticsState.netWorthSeries, analyticsState.netWorthMonthsBack, masked, onSelectNetWorthMonths) }
+                item(key = "trend", contentType = "trend") { CashflowTrendCard(report, masked) }
+                item(key = "networth_trend", contentType = "networth_trend") { NetWorthTrendCard(analyticsState.netWorthSeries, analyticsState.netWorthMonthsBack, masked, onSelectNetWorthMonths) }
                 if (report.topExpenseTxIds.isNotEmpty() && flowKindIdx == 0) {
-                    item(key = "top_expenses") {
+                    item(key = "top_expenses", contentType = "top_expenses") {
                         val txById = remember(state.allTransactions) { state.allTransactions.associateBy { it.id } }
                         val topItems = remember(report.topExpenseTxIds, txById) { report.topExpenseTxIds.mapNotNull { (id, amt) -> txById[id]?.let { it to amt } } }
                         if (topItems.isNotEmpty()) TopExpensesCard(topItems, masked) { inspectingTx = it }
                     }
                 }
+                item(key = "copy_summary", contentType = "copy_summary") {
+                    AnalyticsSummaryCopyRow(onBuildSummary = onBuildSummary, onCopied = onShowNotice)
+                }
             } else if (showCalendar) {
-                item(key = "calendar") { HeatmapCalendarSection(state, masked, onSelectMonth, { inspectingTx = it }, onQuickAddForDate) }
+                item(key = "calendar", contentType = "calendar") { HeatmapCalendarSection(state, masked, onSelectMonth, { inspectingTx = it }, onQuickAddForDate) }
+            } else {
+                item(key = "report_loading", contentType = "loading_skeleton") {
+                    Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sectionGap)) {
+                        HeroSurfaceCard {
+                            Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.md)) {
+                                Box(Modifier.width(96.dp).height(14.dp).clip(RoundedCornerShape(7.dp)).background(colors.surfaceSubtle))
+                                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.sm)) {
+                                    repeat(3) {
+                                        Box(Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(FolioRadii.chip)).background(colors.surfaceSubtle))
+                                    }
+                                }
+                            }
+                        }
+                        FolioCard {
+                            Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.md)) {
+                                Box(Modifier.width(120.dp).height(16.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceSubtle))
+                                Box(Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(FolioRadii.cardInner)).background(colors.surfaceSubtle))
+                            }
+                        }
+                    }
+                }
             }
         }
+        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 
     drilldownSlice?.let { (slice, isIncome) ->
@@ -176,6 +208,7 @@ fun AnalyticsScreen(
             tx = tx,
             accounts = state.accounts,
             tags = state.tags,
+            masked = masked,
             refundState = state.refundStates[tx.id],
             reimburseState = state.reimburseStates[tx.id],
             onUpdateTx = onUpdateTx,
@@ -183,6 +216,7 @@ fun AnalyticsScreen(
             onDelete = { onDeleteTx(tx.id, tx.title); inspectingTx = null },
             onRefund = { amt, accId -> onRefundTx(tx, amt, accId); inspectingTx = null },
             onSettleReimburse = { amt, accId, catId -> onSettleReimburse(tx, amt, accId, catId); inspectingTx = null },
+            onCreateTag = onCreateTag,
         )
     }
 }
@@ -192,7 +226,7 @@ private fun PeriodOverviewCard(report: AnalyticsReport, masked: Boolean) {
     val colors = LocalFolioColors.current
     HeroSurfaceCard {
         Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.lg)) {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.sm)) {
                 MetricCol("总支出", report.expense, colors.inkPrimary, masked, report.expenseDelta, true, Modifier.weight(1f))
                 MetricCol("总收入", report.income, colors.income, masked, report.incomeDelta, false, Modifier.weight(1f))
                 MetricCol("净结余", report.net, if (report.net.isNegative) colors.danger else colors.inkPrimary, masked, null, false, Modifier.weight(1f))

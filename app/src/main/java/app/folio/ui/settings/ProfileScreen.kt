@@ -9,22 +9,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,10 +38,13 @@ import androidx.compose.ui.unit.sp
 import app.folio.feature.ai.data.AiStoredState
 import app.folio.feature.sync.data.CloudSyncStoredState
 import app.folio.ui.FolioUiState
+import app.folio.ui.components.CopilotImmersionHeader
+import app.folio.ui.components.CopilotStatusBarScrim
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HairlineDivider
 import app.folio.ui.components.pressScaleClickable
+import app.folio.ui.components.rowPressClickable
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
@@ -53,9 +61,18 @@ fun ProfileScreen(
     onOpenCloudSync: () -> Unit,
     onOpenArchivedAccounts: () -> Unit,
     onOpenSubPage: (ProfileSubPage) -> Unit,
+    onHeaderCollapsedChange: (Boolean) -> Unit = {},
 ) {
     val colors = LocalFolioColors.current
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
     val ledgerName = state.activeLedger?.name ?: "日常账本"
+    val versionName = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "0.1.0"
+    }
     val syncSummary = if (cloudSyncState.config.isConfigured) {
         cloudSyncState.config.protocol.label
     } else {
@@ -63,178 +80,201 @@ fun ProfileScreen(
     }
     val aiSummary = if (aiState.config.enabled && aiState.config.isConfigured) "已启用" else "未配置"
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(
-            start = FolioSpacing.screenHorizontal,
-            end = FolioSpacing.screenHorizontal,
-            top = FolioSpacing.md,
-            bottom = FolioSpacing.dockBottomClearance,
-        ),
-        verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
+            .background(colors.canvas),
     ) {
-        item(key = "profile_header") {
-            FolioCard {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl),
-                    verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
+        CopilotImmersionHeader(
+            listState = listState,
+            backdropHeight = 264.dp,
+            onCollapseChanged = onHeaderCollapsedChange,
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(
+                start = FolioSpacing.screenHorizontal,
+                end = FolioSpacing.screenHorizontal,
+                bottom = FolioSpacing.dockBottomClearance,
+            ),
+            verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
+        ) {
+            item(key = "top_title", contentType = "header") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = FolioSpacing.xs),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
+                    Text("我的", style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1)
+                }
+            }
+
+            item(key = "profile_header", contentType = "profile_summary") {
+                FolioCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl),
+                        verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(colors.accentSoft),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
                         ) {
-                            Icon(FolioIcons.Ledger, null, Modifier.size(22.dp), colors.accent)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "拾厘 · $ledgerName",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "坚持记账的第 ${state.profileStats.activeDays} 天 · 共 ${state.profileStats.totalTxCount} 笔",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures),
-                                color = colors.inkSecondary,
-                            )
-                        }
-                    }
-
-                    HairlineDivider()
-
-                    val stats = listOf(
-                        "已记账天数" to "${state.profileStats.activeDays}",
-                        "总笔数" to "${state.profileStats.totalTxCount}",
-                        "本月笔数" to "${state.profileStats.monthTxCount}",
-                    )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        stats.forEachIndexed { idx, (label, value) ->
-                            if (idx > 0) Box(Modifier.width(0.5.dp).height(28.dp).background(colors.hairline))
-                            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(FolioIcons.Ledger, null, Modifier.size(22.dp), colors.accent)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    value,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = FolioTabularFeatures,
-                                    ),
+                                    "拾厘 · $ledgerName",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(label, style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                                Text(
+                                    "坚持记账的第 ${state.profileStats.activeDays} 天 · 共 ${state.profileStats.totalTxCount} 笔",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures),
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+
+                        HairlineDivider()
+
+                        val stats = listOf(
+                            "已记账天数" to "${state.profileStats.activeDays}",
+                            "总笔数" to "${state.profileStats.totalTxCount}",
+                            "本月笔数" to "${state.profileStats.monthTxCount}",
+                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            stats.forEachIndexed { idx, (label, value) ->
+                                if (idx > 0) Box(Modifier.width(0.5.dp).height(28.dp).background(colors.hairline))
+                                Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
+                                    Text(
+                                        value,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = FolioTabularFeatures,
+                                        ),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(label, style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        item(key = "quick_grid") {
-            FolioCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = FolioSpacing.sm, vertical = FolioSpacing.lg),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    ProfileGridItem(FolioIcons.Ledger, "账本管理", "${state.ledgers.size}个", onOpenLedgerManager, Modifier.weight(1f))
-                    ProfileGridItem(FolioIcons.Sliders, "预算节奏", state.monthlyBudget?.let { "已开启" } ?: "未开启", { onOpenBudgetHub(0) }, Modifier.weight(1f))
-                    ProfileGridItem(FolioIcons.Repeat, "周期固定", "${state.recurringSummary.totalCount}项", { onOpenBudgetHub(1) }, Modifier.weight(1f))
-                    ProfileGridItem(FolioIcons.Sparkle, "AI 助手", aiSummary, { onOpenSubPage(ProfileSubPage.AI_SETTINGS) }, Modifier.weight(1f))
+            item(key = "quick_grid", contentType = "quick_grid") {
+                FolioCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = FolioSpacing.sm, vertical = FolioSpacing.lg),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        ProfileGridItem(FolioIcons.Ledger, "账本管理", "${state.ledgers.size}个", onOpenLedgerManager, Modifier.weight(1f))
+                        ProfileGridItem(FolioIcons.Sliders, "预算节奏", state.monthlyBudget?.let { "已开启" } ?: "未开启", { onOpenBudgetHub(0) }, Modifier.weight(1f))
+                        ProfileGridItem(FolioIcons.Repeat, "周期固定", "${state.recurringSummary.totalCount}项", { onOpenBudgetHub(1) }, Modifier.weight(1f))
+                        ProfileGridItem(FolioIcons.Sparkle, "AI 助手", aiSummary, { onOpenSubPage(ProfileSubPage.AI_SETTINGS) }, Modifier.weight(1f))
+                    }
                 }
             }
-        }
 
-        item(key = "data_section") {
-            FolioCard {
-                Column(Modifier.fillMaxWidth()) {
-                    Text(
-                        "数据管理",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkTertiary,
-                        modifier = Modifier.padding(start = FolioSpacing.lg, top = FolioSpacing.md, bottom = FolioSpacing.xs),
-                    )
-                    ProfileNavRow(
-                        icon = FolioIcons.Cloud,
-                        title = "云端同步",
-                        trailingText = syncSummary,
-                        accentValue = cloudSyncState.config.isConfigured,
-                        warnValue = !cloudSyncState.config.isConfigured,
-                        onClick = onOpenCloudSync,
-                    )
-                    HairlineDivider(startIndent = 48.dp)
-                    ProfileNavRow(
-                        icon = FolioIcons.Lock,
-                        title = "数据备份与恢复",
-                        trailingText = ".jzb / JSON",
-                        accentValue = false,
-                        warnValue = false,
-                        onClick = { onOpenSubPage(ProfileSubPage.DATA_BACKUP) },
-                    )
-                    HairlineDivider(startIndent = 48.dp)
-                    ProfileNavRow(
-                        icon = FolioIcons.Import,
-                        title = "账单导入与导出",
-                        trailingText = "CSV / XLSX",
-                        accentValue = false,
-                        warnValue = false,
-                        onClick = { onOpenSubPage(ProfileSubPage.DATA_TRANSFER) },
-                    )
-                    HairlineDivider(startIndent = 48.dp)
-                    ProfileNavRow(
-                        icon = FolioIcons.EyeOff,
-                        title = "已隐藏账户",
-                        trailingText = if (state.archivedAccounts.isEmpty()) "无" else "${state.archivedAccounts.size} 个",
-                        accentValue = state.archivedAccounts.isNotEmpty(),
-                        warnValue = false,
-                        onClick = onOpenArchivedAccounts,
-                    )
+            item(key = "data_section", contentType = "section_card") {
+                FolioCard {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            "数据管理",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkTertiary,
+                            modifier = Modifier.padding(start = FolioSpacing.lg, top = FolioSpacing.md, bottom = FolioSpacing.xs),
+                        )
+                        ProfileNavRow(
+                            icon = FolioIcons.Cloud,
+                            title = "云端同步",
+                            trailingText = syncSummary,
+                            accentValue = cloudSyncState.config.isConfigured,
+                            warnValue = !cloudSyncState.config.isConfigured,
+                            onClick = onOpenCloudSync,
+                        )
+                        HairlineDivider(startIndent = 48.dp)
+                        ProfileNavRow(
+                            icon = FolioIcons.Lock,
+                            title = "数据备份与恢复",
+                            trailingText = ".jzb / JSON",
+                            accentValue = false,
+                            warnValue = false,
+                            onClick = { onOpenSubPage(ProfileSubPage.DATA_BACKUP) },
+                        )
+                        HairlineDivider(startIndent = 48.dp)
+                        ProfileNavRow(
+                            icon = FolioIcons.Import,
+                            title = "账单导入与导出",
+                            trailingText = "CSV / XLSX",
+                            accentValue = false,
+                            warnValue = false,
+                            onClick = { onOpenSubPage(ProfileSubPage.DATA_TRANSFER) },
+                        )
+                        HairlineDivider(startIndent = 48.dp)
+                        ProfileNavRow(
+                            icon = FolioIcons.EyeOff,
+                            title = "已隐藏账户",
+                            trailingText = if (state.archivedAccounts.isEmpty()) "无" else "${state.archivedAccounts.size} 个",
+                            accentValue = state.archivedAccounts.isNotEmpty(),
+                            warnValue = false,
+                            onClick = onOpenArchivedAccounts,
+                        )
+                    }
                 }
             }
-        }
 
-        item(key = "prefs_section") {
-            FolioCard {
-                Column(Modifier.fillMaxWidth()) {
-                    Text(
-                        "外观与偏好",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkTertiary,
-                        modifier = Modifier.padding(start = FolioSpacing.lg, top = FolioSpacing.md, bottom = FolioSpacing.xs),
-                    )
-                    ProfileNavRow(
-                        icon = FolioIcons.Grid,
-                        title = "主题与外观",
-                        trailingText = state.prefs.themeMode.label,
-                        accentValue = false,
-                        warnValue = false,
-                        onClick = { onOpenSubPage(ProfileSubPage.APPEARANCE) },
-                    )
+            item(key = "prefs_section", contentType = "section_card") {
+                FolioCard {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            "外观与偏好",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkTertiary,
+                            modifier = Modifier.padding(start = FolioSpacing.lg, top = FolioSpacing.md, bottom = FolioSpacing.xs),
+                        )
+                        ProfileNavRow(
+                            icon = FolioIcons.Grid,
+                            title = "主题与外观",
+                            trailingText = state.prefs.themeMode.label,
+                            accentValue = false,
+                            warnValue = false,
+                            onClick = { onOpenSubPage(ProfileSubPage.APPEARANCE) },
+                        )
+                    }
                 }
             }
-        }
 
-        item(key = "footer") {
-            Text(
-                "拾厘记账 v1.0 · 本地私密记账",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkTertiary,
-                modifier = Modifier.fillMaxWidth().padding(vertical = FolioSpacing.xs),
-                textAlign = TextAlign.Center,
-            )
+            item(key = "footer", contentType = "footer") {
+                Text(
+                    "拾厘记账 v$versionName · 本地私密记账",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkTertiary,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = FolioSpacing.xs),
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
+        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 
@@ -295,7 +335,7 @@ private fun ProfileNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
-            .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onClick)
+            .rowPressClickable(haptic = FolioHaptic.TICK, onClick = onClick)
             .padding(horizontal = FolioSpacing.lg),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
