@@ -33,7 +33,7 @@ enum class AccountSubType(val displayName: String, val defaultType: AccountType)
     EXPENSE_CATEGORY("支出分类", AccountType.EXPENSE),
 
     EQUITY_OPENING("期初余额", AccountType.EQUITY),
-    EQUITY_ADJUST("余额校准", AccountType.EQUITY),
+    EQUITY_ADJUST("余额调整", AccountType.EQUITY),
 }
 
 @Serializable
@@ -47,9 +47,9 @@ enum class TransactionKind(val label: String) {
     REIMBURSE_SETTLE("报销入账"),
     DEBT_LEND("借出"),
     DEBT_BORROW("借入"),
-    DEBT_SETTLE("债务核销"),
+    DEBT_SETTLE("已还清"),
     AA_SPLIT("AA 分摊"),
-    ADJUST("余额校准"),
+    ADJUST("余额调整"),
 }
 
 @Serializable

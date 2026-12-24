@@ -47,6 +47,7 @@ fun BudgetRuleEditorSheet(
     existingCategoryBudgetIds: Set<String>,
     onDismiss: () -> Unit,
     onSave: (categoryId: String?, limit: Money, rolloverEnabled: Boolean) -> Unit,
+    onDeleteTotal: (() -> Unit)? = null,
     onDeleteCategory: ((String) -> Unit)? = null,
 ) {
     val colors = LocalFolioColors.current
@@ -123,17 +124,33 @@ fun BudgetRuleEditorSheet(
             }
         }
 
+        if (parsed == null || !parsed.isPositive) {
+            Text(
+                if (isTotalBudget) "预算金额需大于 0；不设月度预算可直接关闭，不会影响记账统计。"
+                else "预算金额需大于 0；不需要限制该分类可直接删除预算。",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkSecondary,
+            )
+        }
+
         FolioCard {
             LabeledSwitchRow(
-                title = "开启跨月结转（Rollover）",
-                subtitle = "上月结余或超支自动滚入本月可用预算额度",
+                title = "结余/超支滚入下月",
+                subtitle = "上月剩余或超支的额度自动计入本月可用预算",
                 checked = rolloverEnabled,
                 onCheckedChange = { rolloverEnabled = it },
             )
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
-            if (!isTotalBudget && initialCategoryId != null && onDeleteCategory != null) {
+            if (isTotalBudget && initialLimit != null && onDeleteTotal != null) {
+                FilterPill(
+                    label = "关闭预算",
+                    selected = false,
+                    onClick = { onDeleteTotal(); onDismiss() },
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            } else if (!isTotalBudget && initialCategoryId != null && onDeleteCategory != null) {
                 FilterPill(
                     label = "删除预算",
                     selected = false,

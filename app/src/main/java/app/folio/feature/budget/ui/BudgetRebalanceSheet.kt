@@ -1,0 +1,206 @@
+package app.folio.feature.budget.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.folio.core.ledger.BudgetMonthSnapshot
+import app.folio.core.ledger.BudgetRebalanceAllocation
+import app.folio.core.ledger.BudgetRebalanceCandidate
+import app.folio.core.ledger.BudgetRebalanceEngine
+import app.folio.core.ledger.Money
+import app.folio.ui.components.*
+import app.folio.ui.icons.FolioIcons
+import app.folio.ui.theme.FolioRadii
+import app.folio.ui.theme.FolioSpacing
+import app.folio.ui.theme.FolioTabularFeatures
+import app.folio.ui.theme.LocalFolioColors
+
+@Composable
+fun BudgetRebalanceSheet(
+    snapshot: BudgetMonthSnapshot,
+    targetCategoryId: String,
+    onDismiss: () -> Unit,
+    onConfirm: (BudgetRebalanceAllocation) -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    val plan = remember(snapshot, targetCategoryId) {
+        BudgetRebalanceEngine.buildPlan(snapshot, targetCategoryId)
+    }
+    if (plan == null) {
+        onDismiss()
+        return
+    }
+
+    var selectedSourceId by remember(plan) { mutableStateOf(plan.candidates.firstOrNull()?.accountId ?: "") }
+    val selectedSource = remember(plan, selectedSourceId) {
+        plan.candidates.firstOrNull { it.accountId == selectedSourceId } ?: plan.candidates.firstOrNull()
+    }
+    var amountText by remember(plan, selectedSourceId) {
+        val suggested = selectedSource?.let { src ->
+            Money(minOf(plan.deficitAmount.minor, src.availableSurplus.minor))
+        }
+        mutableStateOf(suggested?.takeIf { it.isPositive }?.formatPlainInput() ?: "")
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val parsedAmount = remember(amountText) { Money.parse(amountText) }
+    val previewAllocation = remember(snapshot, selectedSource, parsedAmount) {
+        if (selectedSource == null || parsedAmount == null || !parsedAmount.isPositive) null
+        else runCatching {
+            BudgetRebalanceEngine.computeAllocation(snapshot, selectedSource.accountId, plan.targetAccountId, parsedAmount)
+        }.getOrNull()
+    }
+
+    FolioBottomSheet(onDismiss) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("调整「${plan.targetName}」预算分配", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
+                Text(
+                    "从有结余的分类划转额度，本月总预算保持不变",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkSecondary,
+                )
+            }
+            Icon(FolioIcons.Scales, null, Modifier.size(22.dp), colors.accent)
+        }
+
+        if (!plan.canRebalance) {
+            FolioCard {
+                Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.xs)) {
+                    Text("暂无可调整的结余分类", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                    Text("其他分类预算均已用满或尚未设置，你可以直接调高本月总预算。", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+                }
+            }
+            SoftActionButton("知道了", onDismiss, Modifier.fillMaxWidth())
+            Spacer(Modifier.height(FolioSpacing.sm))
+            return@FolioBottomSheet
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            Text("选择调出分类", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+            plan.candidates.forEach { candidate ->
+                RebalanceCandidateRow(
+                    candidate = candidate,
+                    selected = candidate.accountId == selectedSource?.accountId,
+                    onClick = {
+                        selectedSourceId = candidate.accountId
+                        errorMsg = null
+                    },
+                )
+            }
+        }
+
+        LabeledFieldRow(
+            label = "调整金额",
+            value = amountText,
+            onValueChange = { amountText = it; errorMsg = null },
+            placeholder = "输入调整金额",
+            prefix = "¥",
+            numericOnly = true,
+        )
+
+        selectedSource?.let { src ->
+            Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                val fillGap = Money(minOf(plan.deficitAmount.minor, src.availableSurplus.minor))
+                if (fillGap.isPositive) {
+                    FilterPill("补齐建议 ${fillGap.format()}", false, { amountText = fillGap.formatPlainInput(); errorMsg = null })
+                }
+                if (src.availableSurplus.minor > fillGap.minor) {
+                    FilterPill("全部余量 ${src.availableSurplus.format()}", false, { amountText = src.availableSurplus.formatPlainInput(); errorMsg = null })
+                }
+            }
+        }
+
+        previewAllocation?.let { alloc ->
+            val srcName = selectedSource?.name ?: ""
+            FolioCard {
+                Column(Modifier.fillMaxWidth().padding(FolioSpacing.lg), Arrangement.spacedBy(6.dp)) {
+                    PreviewDeltaLine(srcName, alloc.fromOldBaseLimit, alloc.fromNewBaseLimit, isTarget = false)
+                    PreviewDeltaLine(plan.targetName, alloc.toOldBaseLimit, alloc.toNewBaseLimit, isTarget = true)
+                    Text("月度总预算恒定 ✓", style = MaterialTheme.typography.labelSmall, color = colors.income)
+                }
+            }
+        }
+
+        errorMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+
+        PrimaryActionButton(
+            label = "确认调整",
+            onClick = {
+                val src = selectedSource ?: return@PrimaryActionButton
+                val amt = parsedAmount ?: run { errorMsg = "请输入有效金额"; return@PrimaryActionButton }
+                runCatching {
+                    BudgetRebalanceEngine.computeAllocation(snapshot, src.accountId, plan.targetAccountId, amt)
+                }.onSuccess { alloc ->
+                    onConfirm(alloc)
+                    onDismiss()
+                }.onFailure { err ->
+                    errorMsg = err.message ?: "无法完成预算调整"
+                }
+            },
+            enabled = previewAllocation != null,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(FolioSpacing.sm))
+    }
+}
+
+@Composable
+private fun RebalanceCandidateRow(
+    candidate: BudgetRebalanceCandidate,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    val shape = RoundedCornerShape(FolioRadii.control)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) colors.softButtonBg else colors.surfaceSubtle)
+            .then(if (selected) Modifier.border(1.dp, colors.accent, shape) else Modifier)
+            .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onClick)
+            .padding(horizontal = FolioSpacing.md, vertical = FolioSpacing.md),
+        horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CategoryBadge(candidate.iconKey, selected = selected, size = 34.dp, iconSize = 17.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(candidate.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "预算 ${candidate.currentBaseLimit.format()} · 已花 ${candidate.spent.format()}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                color = colors.inkSecondary,
+            )
+        }
+        Text(
+            "可调 ${candidate.availableSurplus.format()}",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
+            color = colors.income,
+        )
+    }
+}
+
+@Composable
+private fun PreviewDeltaLine(name: String, oldLimit: Money, newLimit: Money, isTarget: Boolean) {
+    val colors = LocalFolioColors.current
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(name, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+        Text(
+            "${oldLimit.format()} → ${newLimit.format()}",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
+            color = if (isTarget) colors.accent else colors.inkSecondary,
+        )
+    }
+}

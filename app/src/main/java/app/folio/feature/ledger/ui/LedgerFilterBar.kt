@@ -2,24 +2,12 @@ package app.folio.feature.ledger.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,10 +22,13 @@ import app.folio.core.ledger.RunningTotals
 import app.folio.core.ledger.TxFlowFilter
 import app.folio.core.ledger.TxTimeFilter
 import app.folio.data.repo.AccountModel
+import app.folio.data.repo.TagModel
+import app.folio.ui.components.ColoredTagChip
 import app.folio.ui.components.FilterPill
 import app.folio.ui.components.FolioBottomSheet
 import app.folio.ui.components.LabeledFieldRow
 import app.folio.ui.components.PrimaryActionButton
+import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
@@ -52,25 +43,34 @@ fun RunningTotalsBar(
 ) {
     val colors = LocalFolioColors.current
     val expStr = if (masked) "••••" else totals.expense.format()
-    val incStr = if (masked) "••••" else totals.income.format()
+    val netStr = if (masked) "••••" else totals.net.format(showSign = true)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(FolioRadii.control))
-            .background(colors.accentSoft)
+            .background(colors.softButtonBg)
             .padding(horizontal = FolioSpacing.lg, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "共 ${totals.count} 笔 · 支出 $expStr · 收入 $incStr",
+            text = "共 ${totals.count} 笔 · 支出 $expStr",
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = FolioTabularFeatures,
             ),
-            color = colors.onAccentSoft,
+            color = colors.softButtonText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "净额 $netStr",
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = FolioTabularFeatures,
+            ),
+            color = if (totals.net.isNegative) colors.danger else colors.income,
+            maxLines = 1,
         )
     }
 }
@@ -79,17 +79,20 @@ fun RunningTotalsBar(
 fun LedgerFilterPanel(
     filter: LedgerFilterState,
     accounts: List<AccountModel>,
+    tags: List<TagModel> = emptyList(),
     onFilterChange: (LedgerFilterState) -> Unit,
     onReset: () -> Unit,
 ) {
     var showCatSheet by remember { mutableStateOf(false) }
     var showAccSheet by remember { mutableStateOf(false) }
     var showRangeSheet by remember { mutableStateOf(false) }
+    var showTagSheet by remember { mutableStateOf(false) }
 
     val selectedAccName = remember(filter.accountId, accounts) {
         accounts.firstOrNull { it.id == filter.accountId }?.name
     }
     val catLabel = if (filter.categoryIds.isEmpty()) "分类" else "分类(${filter.categoryIds.size})"
+    val tagLabel = if (filter.tagIds.isEmpty()) "标签" else "标签(${filter.tagIds.size})"
     val accLabel = selectedAccName ?: "账户"
 
     Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
@@ -126,40 +129,88 @@ fun LedgerFilterPanel(
                 )
             }
             FilterPill(catLabel, filter.categoryIds.isNotEmpty(), { showCatSheet = true })
+            if (tags.isNotEmpty()) {
+                FilterPill(tagLabel, filter.tagIds.isNotEmpty(), { showTagSheet = true }, leadingIcon = FolioIcons.Tag)
+            }
             FilterPill(accLabel, filter.accountId != null, { showAccSheet = true })
             if (filter.isActive) {
                 FilterPill("重置", false, onReset)
             }
         }
+        if (tags.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tags.forEach { tag ->
+                    val checked = tag.id in filter.tagIds
+                    ColoredTagChip(
+                        name = tag.name,
+                        colorHex = tag.colorHex,
+                        selected = checked,
+                        onClick = {
+                            val next = if (checked) filter.tagIds - tag.id else filter.tagIds + tag.id
+                            onFilterChange(filter.copy(tagIds = next))
+                        },
+                    )
+                }
+            }
+        }
     }
 
     if (showCatSheet) {
-        CategoryFilterSheet(
-            accounts = accounts,
-            selectedIds = filter.categoryIds,
-            onDismiss = { showCatSheet = false },
-            onApply = { ids -> onFilterChange(filter.copy(categoryIds = ids)); showCatSheet = false },
-        )
+        CategoryFilterSheet(accounts, filter.categoryIds, { showCatSheet = false }) { ids ->
+            onFilterChange(filter.copy(categoryIds = ids)); showCatSheet = false
+        }
     }
-
+    if (showTagSheet) {
+        TagFilterSheet(tags, filter.tagIds, { showTagSheet = false }) { ids ->
+            onFilterChange(filter.copy(tagIds = ids)); showTagSheet = false
+        }
+    }
     if (showAccSheet) {
-        AccountFilterSheet(
-            accounts = accounts,
-            selectedId = filter.accountId,
-            onDismiss = { showAccSheet = false },
-            onSelect = { id -> onFilterChange(filter.copy(accountId = id)); showAccSheet = false },
-        )
+        AccountFilterSheet(accounts, filter.accountId, { showAccSheet = false }) { id ->
+            onFilterChange(filter.copy(accountId = id)); showAccSheet = false
+        }
     }
-
     if (showRangeSheet) {
-        FilterDateRangeSheet(
-            initial = filter.customRange,
-            onDismiss = { showRangeSheet = false },
-            onApply = { range ->
-                onFilterChange(filter.copy(timeFilter = TxTimeFilter.CUSTOM, customRange = range))
-                showRangeSheet = false
-            },
-        )
+        FilterDateRangeSheet(filter.customRange, { showRangeSheet = false }) { range ->
+            onFilterChange(filter.copy(timeFilter = TxTimeFilter.CUSTOM, customRange = range))
+            showRangeSheet = false
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TagFilterSheet(
+    tags: List<TagModel>,
+    selectedIds: Set<String>,
+    onDismiss: () -> Unit,
+    onApply: (Set<String>) -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    var draft by remember(selectedIds) { mutableStateOf(selectedIds) }
+
+    FolioBottomSheet(onDismiss) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text("按标签筛选", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
+            FilterPill("清空", false, { draft = emptySet() })
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            tags.forEach { tag ->
+                val checked = tag.id in draft
+                ColoredTagChip(
+                    name = tag.name,
+                    colorHex = tag.colorHex,
+                    selected = checked,
+                    onClick = { draft = if (checked) draft - tag.id else draft + tag.id },
+                )
+            }
+        }
+        PrimaryActionButton("应用标签筛选", { onApply(draft) }, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(FolioSpacing.sm))
     }
 }
 
@@ -172,9 +223,7 @@ private fun CategoryFilterSheet(
     onApply: (Set<String>) -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    val categories = remember(accounts) {
-        accounts.filter { it.type == AccountType.EXPENSE || it.type == AccountType.INCOME }
-    }
+    val categories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE || it.type == AccountType.INCOME } }
     var draft by remember(selectedIds) { mutableStateOf(selectedIds) }
 
     FolioBottomSheet(onDismiss) {
@@ -185,9 +234,7 @@ private fun CategoryFilterSheet(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
             categories.forEach { cat ->
                 val checked = cat.id in draft
-                FilterPill(cat.name, checked, {
-                    draft = if (checked) draft - cat.id else draft + cat.id
-                })
+                FilterPill(cat.name, checked, { draft = if (checked) draft - cat.id else draft + cat.id })
             }
         }
         PrimaryActionButton("应用筛选", { onApply(draft) }, Modifier.fillMaxWidth())
@@ -214,9 +261,7 @@ private fun AccountFilterSheet(
         Text("筛选账户", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
             FilterPill("全部账户", selectedId == null, { onSelect(null) })
-            funding.forEach { acc ->
-                FilterPill(acc.displayName, acc.id == selectedId, { onSelect(acc.id) })
-            }
+            funding.forEach { acc -> FilterPill(acc.displayName, acc.id == selectedId, { onSelect(acc.id) }) }
         }
         Spacer(Modifier.height(FolioSpacing.sm))
     }
@@ -244,10 +289,7 @@ private fun FilterDateRangeSheet(
         PrimaryActionButton("应用日期范围", {
             val s = runCatching { LocalDate.parse(startStr.trim()) }.getOrNull()
             val e = runCatching { LocalDate.parse(endStr.trim()) }.getOrNull()
-            if (s == null || e == null) {
-                err = "日期格式请填写 YYYY-MM-DD"
-                return@PrimaryActionButton
-            }
+            if (s == null || e == null) { err = "日期格式请填写 YYYY-MM-DD"; return@PrimaryActionButton }
             onApply(if (e.isBefore(s)) DateRange(e, s) else DateRange(s, e))
         }, Modifier.fillMaxWidth())
         Spacer(Modifier.height(FolioSpacing.sm))

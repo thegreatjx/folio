@@ -51,6 +51,10 @@ data class FolioColors(
     val surfaceSubtle: Color,
     val surfaceElevated: Color,
     val hairline: Color,
+    val rimLight: Color,
+    val headerGradientStart: Color,
+    val headerGradientMid: Color,
+    val headerGradientEnd: Color,
     val inkPrimary: Color,
     val inkSecondary: Color,
     val inkTertiary: Color,
@@ -58,6 +62,9 @@ data class FolioColors(
     val accentSoft: Color,
     val onAccent: Color,
     val onAccentSoft: Color,
+    val softButtonBg: Color,
+    val softButtonText: Color,
+    val softSecondaryBg: Color,
     val income: Color,
     val incomeSoft: Color,
     val danger: Color,
@@ -70,67 +77,81 @@ data class FolioColors(
 ) {
     fun categoryColor(iconKey: String): Color {
         val (light, dark) = when (iconKey) {
-            "fork_knife" -> 0xFFEA580C to 0xFFFB923C
-            "train", "airplane" -> 0xFF2563EB to 0xFF60A5FA
-            "shopping_bag", "gift" -> 0xFFDB2777 to 0xFFF472B6
-            "house" -> 0xFF7C3AED to 0xFFA78BFA
-            "film_strip", "repeat" -> 0xFF9333EA to 0xFFC084FC
-            "first_aid" -> 0xFFE11D48 to 0xFFFB7185
-            "book_open" -> 0xFF0891B2 to 0xFF22D3EE
-            "device_mobile" -> 0xFF4F46E5 to 0xFF818CF8
-            "basket" -> 0xFFD97706 to 0xFFFBBF24
-            "briefcase", "trophy", "chart_line_up", "laptop", "envelope", "plus_circle" -> 0xFF059669 to 0xFF34D399
-            else -> 0xFF64748B to 0xFF94A3B8
+            "fork_knife" -> 0xFFF68002 to 0xFFFF9F38
+            "train", "airplane" -> 0xFF2E74F6 to 0xFF60A5FA
+            "shopping_bag", "gift" -> 0xFFE03E86 to 0xFFF472B6
+            "house" -> 0xFF7C5CFF to 0xFFA78BFA
+            "film_strip", "repeat" -> 0xFF9353E8 to 0xFFC084FC
+            "first_aid" -> 0xFFEE493A to 0xFFFF7266
+            "book_open" -> 0xFF0A97B8 to 0xFF22D3EE
+            "device_mobile" -> 0xFF4F66E8 to 0xFF8196F8
+            "basket" -> 0xFFE08B12 to 0xFFFBBF24
+            "briefcase", "trophy", "chart_line_up", "laptop", "envelope", "plus_circle" -> 0xFF11C251 to 0xFF34D399
+            else -> 0xFF64768C to 0xFF8FA3BF
         }
         return Color(if (isDark) dark else light)
     }
 }
 
 val LightFolioColors = FolioColors(
-    canvas = Color(0xFFF5F5F7),
+    canvas = Color(0xFFF7F8FC),
     surface = Color(0xFFFFFFFF),
-    surfaceSubtle = Color(0xFFECEEF2),
+    surfaceSubtle = Color(0xFFEEF2F8),
     surfaceElevated = Color(0xFFFFFFFF),
-    hairline = Color(0x0F000000),
-    inkPrimary = Color(0xFF1C1C1E),
-    inkSecondary = Color(0xFF6E6E73),
-    inkTertiary = Color(0xFF98989F),
-    accent = Color(0xFF007AFF),
-    accentSoft = Color(0x1F007AFF),
+    hairline = Color(0x0E14273D),
+    rimLight = Color(0x0F14273D),
+    headerGradientStart = Color(0xFF0063C8),
+    headerGradientMid = Color(0xFF0A68C8),
+    headerGradientEnd = Color(0xFF2D7ECF),
+    inkPrimary = Color(0xFF14273D),
+    inkSecondary = Color(0xFF64768C),
+    inkTertiary = Color(0xFF94A3B8),
+    accent = Color(0xFF2E74F6),
+    accentSoft = Color(0xFFEEF4FF),
     onAccent = Color(0xFFFFFFFF),
-    onAccentSoft = Color(0xFF0055B8),
-    income = Color(0xFF10B981),
-    incomeSoft = Color(0x1F10B981),
-    danger = Color(0xFFE11D48),
-    dangerSoft = Color(0x1CE11D48),
-    warning = Color(0xFFD97706),
-    warningSoft = Color(0x1FD97706),
-    transfer = Color(0xFF6366F1),
-    transferSoft = Color(0x1F6366F1),
+    onAccentSoft = Color(0xFF2E74F6),
+    softButtonBg = Color(0xFFEEF4FF),
+    softButtonText = Color(0xFF2E74F6),
+    softSecondaryBg = Color(0xFFF2F5FA),
+    income = Color(0xFF11C251),
+    incomeSoft = Color(0xFFE6F9EE),
+    danger = Color(0xFFEE493A),
+    dangerSoft = Color(0xFFFDECEB),
+    warning = Color(0xFFF68002),
+    warningSoft = Color(0xFFFFF3E5),
+    transfer = Color(0xFF5B6AF0),
+    transferSoft = Color(0xFFEEF0FE),
     isDark = false,
 )
 
 val DarkFolioColors = FolioColors(
-    canvas = Color(0xFF090A0F),
-    surface = Color(0xFF14161D),
-    surfaceSubtle = Color(0xFF1E212B),
-    surfaceElevated = Color(0xFF1C1F28),
-    hairline = Color(0x17FFFFFF),
-    inkPrimary = Color(0xFFF5F5F7),
-    inkSecondary = Color(0xFF9CA3AF),
-    inkTertiary = Color(0xFF6B7280),
+    canvas = Color(0xFF060E1C),
+    surface = Color(0xFF101D32),
+    surfaceSubtle = Color(0xFF172742),
+    surfaceElevated = Color(0xFF15253E),
+    hairline = Color(0x14FFFFFF),
+    rimLight = Color(0x17FFFFFF),
+    headerGradientStart = Color(0xFF08254D),
+    headerGradientMid = Color(0xFF0A1D3D),
+    headerGradientEnd = Color(0xFF071429),
+    inkPrimary = Color(0xFFF2F6FC),
+    inkSecondary = Color(0xFF8FA3BF),
+    inkTertiary = Color(0xFF637794),
     accent = Color(0xFF3B82F6),
-    accentSoft = Color(0x2E3B82F6),
+    accentSoft = Color(0xFF172B4D),
     onAccent = Color(0xFFFFFFFF),
-    onAccentSoft = Color(0xFF93C5FD),
-    income = Color(0xFF22C55E),
-    incomeSoft = Color(0x2622C55E),
-    danger = Color(0xFFF43F5E),
-    dangerSoft = Color(0x26F43F5E),
-    warning = Color(0xFFF59E0B),
-    warningSoft = Color(0x26F59E0B),
+    onAccentSoft = Color(0xFF7BB0FF),
+    softButtonBg = Color(0xFF172B4D),
+    softButtonText = Color(0xFF7BB0FF),
+    softSecondaryBg = Color(0xFF15243D),
+    income = Color(0xFF11C251),
+    incomeSoft = Color(0x2E11C251),
+    danger = Color(0xFFEE493A),
+    dangerSoft = Color(0x2EEE493A),
+    warning = Color(0xFFF68002),
+    warningSoft = Color(0x2EF68002),
     transfer = Color(0xFF818CF8),
-    transferSoft = Color(0x26818CF8),
+    transferSoft = Color(0x2E818CF8),
     isDark = true,
 )
 

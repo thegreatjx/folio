@@ -45,6 +45,11 @@ object FolioIcons {
     val ShieldCheck: ImageVector = R.ShieldCheck
     val Copy: ImageVector = R.Copy
     val Warning: ImageVector = R.Warning
+    val Tag: ImageVector = R.Tag
+    val Clock: ImageVector = R.Clock
+    val Percent: ImageVector = R.Percent
+    val Scales: ImageVector = R.Scales
+    val Edit: ImageVector = R.PencilSimple
 
     private val keyMap: Map<String, ImageVector> = mapOf(
         "bank" to R.Bank, "chat_circle" to R.ChatCircle, "wallet" to R.Wallet, "money" to R.Money,

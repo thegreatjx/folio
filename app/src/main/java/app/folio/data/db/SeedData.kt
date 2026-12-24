@@ -47,15 +47,16 @@ object SeedData {
 
     fun defaultLedger() = LedgerEntity(DEFAULT_LEDGER_ID, "日常账本", "CNY", 0, false, HlcClock.now())
 
-    fun defaultAccounts(): List<AccountEntity> {
+    fun defaultAccounts(ledgerId: String = DEFAULT_LEDGER_ID): List<AccountEntity> {
         val hlc = HlcClock.now()
+        val prefix = if (ledgerId == DEFAULT_LEDGER_ID) "" else "$ledgerId:"
         fun acc(
             id: String, name: String, subType: AccountSubType, iconKey: String, sort: Int,
             bankCode: String? = null, bankName: String? = null, color: String? = null,
             limitYuan: Long? = null, billDay: Int? = null, repayDay: Int? = null,
             typeOverride: AccountType = subType.defaultType,
         ) = AccountEntity(
-            id = id, ledgerId = DEFAULT_LEDGER_ID, name = name, accountType = typeOverride.name,
+            id = "$prefix$id", ledgerId = ledgerId, name = name, accountType = typeOverride.name,
             subType = subType.name, creditLimitMinor = limitYuan?.let { Money.ofYuan(it).minor },
             billingDay = billDay, repaymentDay = repayDay, iconKey = iconKey, sortOrder = sort,
             updatedHlc = hlc, bankCode = bankCode, bankName = bankName, brandColorHex = color,
@@ -94,7 +95,7 @@ object SeedData {
             acc(CAT_INC_GIFT, "红包礼金", AccountSubType.INCOME_CATEGORY, "envelope", 2050),
             acc(CAT_INC_OTHER, "其他收入", AccountSubType.INCOME_CATEGORY, "plus_circle", 2060),
             acc(EQ_OPENING, "期初余额", AccountSubType.EQUITY_OPENING, "scales", 9010),
-            acc(EQ_ADJUST, "余额校准", AccountSubType.EQUITY_ADJUST, "sliders", 9020),
+            acc(EQ_ADJUST, "余额调整", AccountSubType.EQUITY_ADJUST, "sliders", 9020),
         )
     }
 }

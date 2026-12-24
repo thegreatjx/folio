@@ -30,12 +30,13 @@ data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hideAmounts: Boolean = false,
     val lastAccountId: String = SeedData.ACC_DEBIT_CARD,
-    val lastChannel: PaymentChannel = PaymentChannel.WECHAT,
+    val lastChannel: PaymentChannel = PaymentChannel.NONE,
     val lastComposerMode: ComposerMode = ComposerMode.TEXT,
     val seenQuickSamples: Boolean = false,
-    val assetsListView: Boolean = false,
+    val assetsListView: Boolean = true,
     val analyticsCalendarTab: Boolean = false,
     val budgetWarnPercent: Int = 80,
+    val activeLedgerId: String = SeedData.DEFAULT_LEDGER_ID,
 )
 
 class FolioPreferences(private val context: Context) {
@@ -50,6 +51,7 @@ class FolioPreferences(private val context: Context) {
         val ASSETS_LIST_VIEW = booleanPreferencesKey("assets_list_view")
         val ANALYTICS_CALENDAR_TAB = booleanPreferencesKey("analytics_calendar_tab")
         val BUDGET_WARN_PERCENT = intPreferencesKey("budget_warn_percent")
+        val ACTIVE_LEDGER_ID = stringPreferencesKey("active_ledger_id")
     }
 
     val prefs: Flow<UserPrefs> = context.folioDataStore.data.map { p ->
@@ -60,15 +62,16 @@ class FolioPreferences(private val context: Context) {
             hideAmounts = p[Keys.HIDE_AMOUNTS] ?: false,
             lastAccountId = p[Keys.LAST_ACCOUNT_ID] ?: SeedData.ACC_DEBIT_CARD,
             lastChannel = runCatching {
-                PaymentChannel.valueOf(p[Keys.LAST_CHANNEL] ?: PaymentChannel.WECHAT.name)
-            }.getOrDefault(PaymentChannel.WECHAT),
+                PaymentChannel.valueOf(p[Keys.LAST_CHANNEL] ?: PaymentChannel.NONE.name)
+            }.getOrDefault(PaymentChannel.NONE),
             lastComposerMode = runCatching {
                 ComposerMode.valueOf(p[Keys.LAST_COMPOSER_MODE] ?: ComposerMode.TEXT.name)
             }.getOrDefault(ComposerMode.TEXT),
             seenQuickSamples = p[Keys.SEEN_QUICK_SAMPLES] ?: false,
-            assetsListView = p[Keys.ASSETS_LIST_VIEW] ?: false,
+            assetsListView = p[Keys.ASSETS_LIST_VIEW] ?: true,
             analyticsCalendarTab = p[Keys.ANALYTICS_CALENDAR_TAB] ?: false,
             budgetWarnPercent = p[Keys.BUDGET_WARN_PERCENT] ?: 80,
+            activeLedgerId = p[Keys.ACTIVE_LEDGER_ID] ?: SeedData.DEFAULT_LEDGER_ID,
         )
     }
 
@@ -80,10 +83,10 @@ class FolioPreferences(private val context: Context) {
         context.folioDataStore.edit { it[Keys.HIDE_AMOUNTS] = !(it[Keys.HIDE_AMOUNTS] ?: false) }
     }
 
-    suspend fun rememberPaymentDefaults(accountId: String, channel: PaymentChannel) {
+    suspend fun rememberPaymentDefaults(accountId: String) {
         context.folioDataStore.edit {
             it[Keys.LAST_ACCOUNT_ID] = accountId
-            it[Keys.LAST_CHANNEL] = channel.name
+            it[Keys.LAST_CHANNEL] = PaymentChannel.NONE.name
         }
     }
 
@@ -105,5 +108,9 @@ class FolioPreferences(private val context: Context) {
 
     suspend fun setBudgetWarnPercent(percent: Int) {
         context.folioDataStore.edit { it[Keys.BUDGET_WARN_PERCENT] = percent.coerceIn(50, 95) }
+    }
+
+    suspend fun setActiveLedgerId(ledgerId: String) {
+        context.folioDataStore.edit { it[Keys.ACTIVE_LEDGER_ID] = ledgerId }
     }
 }

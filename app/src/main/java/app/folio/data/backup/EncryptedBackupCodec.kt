@@ -8,7 +8,9 @@ import app.folio.data.db.PostingEntity
 import app.folio.data.db.QuickTemplateEntity
 import app.folio.data.db.ReconciliationEntity
 import app.folio.data.db.RecurringRuleEntity
+import app.folio.data.db.TagEntity
 import app.folio.data.db.TransactionEntity
+import app.folio.data.db.TransactionTagEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -34,6 +36,8 @@ data class BackupSnapshot(
     val categoryRules: List<CategoryRuleEntity> = emptyList(),
     val quickTemplates: List<QuickTemplateEntity> = emptyList(),
     val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val tags: List<TagEntity> = emptyList(),
+    val transactionTags: List<TransactionTagEntity> = emptyList(),
 )
 
 object EncryptedBackupCodec {

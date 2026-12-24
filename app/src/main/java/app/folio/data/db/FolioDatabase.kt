@@ -18,8 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CategoryRuleEntity::class,
         QuickTemplateEntity::class,
         RecurringRuleEntity::class,
+        TagEntity::class,
+        TransactionTagEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class FolioDatabase : RoomDatabase() {
@@ -103,13 +105,44 @@ abstract class FolioDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tags` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `color_hex` TEXT NOT NULL,
+                        `sort_order` INTEGER NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        `deleted_at` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transaction_tags` (
+                        `transaction_id` TEXT NOT NULL,
+                        `tag_id` TEXT NOT NULL,
+                        PRIMARY KEY(`transaction_id`, `tag_id`),
+                        FOREIGN KEY(`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`tag_id`) REFERENCES `tags`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transaction_tags_transaction_id` ON `transaction_tags` (`transaction_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transaction_tags_tag_id` ON `transaction_tags` (`tag_id`)")
+            }
+        }
+
         fun build(context: Context): FolioDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 FolioDatabase::class.java,
                 "folio_ledger.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
     }

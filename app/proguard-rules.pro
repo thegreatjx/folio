@@ -15,3 +15,11 @@
 -keepclasseswithmembers class app.folio.data.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Compile-only annotations referenced by androidx.security:security-crypto (Tink)
+-dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
+-dontwarn com.google.errorprone.annotations.CheckReturnValue
+-dontwarn com.google.errorprone.annotations.Immutable
+-dontwarn com.google.errorprone.annotations.RestrictedApi
+-dontwarn javax.annotation.Nullable
+-dontwarn javax.annotation.concurrent.GuardedBy

@@ -1,5 +1,6 @@
 package app.folio.feature.budget.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.BudgetMonthSnapshot
+import app.folio.core.ledger.BudgetRebalanceAllocation
+import app.folio.core.ledger.BudgetRebalanceEngine
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.MonthlyRecurringSummary
 import app.folio.core.ledger.RecurringOccurrence
@@ -66,15 +69,19 @@ fun BudgetHubOverlay(
     masked: Boolean,
     onDismiss: () -> Unit,
     onSaveTotalBudget: (Money, Boolean) -> Unit,
+    onDeleteTotalBudget: () -> Unit = {},
     onSaveCategoryBudget: (String, Money, Boolean) -> Unit,
     onDeleteCategoryBudget: (String) -> Unit,
+    onRebalanceBudget: (BudgetRebalanceAllocation) -> Unit = {},
     onSaveRecurringRule: (SaveRecurringRuleInput) -> Unit,
     onDeleteRecurringRule: (String) -> Unit,
     onConfirmRecurring: (RecurringOccurrence) -> Unit,
 ) {
+    BackHandler(enabled = true, onBack = onDismiss)
     val colors = LocalFolioColors.current
     var tabIdx by remember(initialTab) { mutableIntStateOf(initialTab) }
     var budgetEditor by remember { mutableStateOf<BudgetEditTarget?>(null) }
+    var rebalanceTargetCatId by remember { mutableStateOf<String?>(null) }
     var showRecurringEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<RecurringRuleSpec?>(null) }
 
@@ -138,7 +145,7 @@ fun BudgetHubOverlay(
                     item(key = "cat_empty") {
                         MinimalEmptyState(
                             title = "尚未设置分类预算",
-                            subtitle = "为餐饮、购物等分类设置预算与跨月结转，随时掌握消费节奏",
+                            subtitle = "为餐饮、购物等分类设置预算，结余或超支可自动滚入下月",
                             icon = FolioIcons.Sliders,
                             actionLabel = "添加分类预算",
                             onAction = { budgetEditor = BudgetEditTarget(false, null, null, false) },
@@ -148,8 +155,16 @@ fun BudgetHubOverlay(
                     item(key = "cat_list") {
                         FolioCard {
                             snapshot.categoryBudgets.forEachIndexed { idx, line ->
-                                CategoryBudgetRow(line, snapshot.timeProgress, masked) {
-                                    budgetEditor = BudgetEditTarget(false, line.accountId, line.baseLimit, line.rolloverEnabled)
+                                val catId = line.accountId
+                                val canRebalance = catId != null &&
+                                    BudgetRebalanceEngine.hasRebalanceableSurplus(snapshot, catId)
+                                CategoryBudgetRow(
+                                    line = line,
+                                    timeProgress = snapshot.timeProgress,
+                                    masked = masked,
+                                    onRebalance = if (canRebalance) ({ rebalanceTargetCatId = catId }) else null,
+                                ) {
+                                    budgetEditor = BudgetEditTarget(false, catId, line.baseLimit, line.rolloverEnabled)
                                 }
                                 if (idx < snapshot.categoryBudgets.lastIndex) HairlineDivider(startIndent = 66.dp)
                             }
@@ -250,7 +265,20 @@ fun BudgetHubOverlay(
                 if (catId == null) onSaveTotalBudget(limit, rollover)
                 else onSaveCategoryBudget(catId, limit, rollover)
             },
+            onDeleteTotal = onDeleteTotalBudget,
             onDeleteCategory = onDeleteCategoryBudget,
+        )
+    }
+
+    rebalanceTargetCatId?.let { targetId ->
+        BudgetRebalanceSheet(
+            snapshot = snapshot,
+            targetCategoryId = targetId,
+            onDismiss = { rebalanceTargetCatId = null },
+            onConfirm = { alloc ->
+                onRebalanceBudget(alloc)
+                rebalanceTargetCatId = null
+            },
         )
     }
 

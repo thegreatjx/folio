@@ -15,6 +15,15 @@ interface FolioDao {
     @Query("SELECT * FROM ledgers WHERE deleted_at IS NULL ORDER BY sort_order ASC LIMIT 1")
     suspend fun getPrimaryLedger(): LedgerEntity?
 
+    @Query("SELECT * FROM ledgers WHERE deleted_at IS NULL ORDER BY sort_order ASC, id ASC")
+    fun observeLedgers(): Flow<List<LedgerEntity>>
+
+    @Query("UPDATE ledgers SET name = :name, updated_hlc = :hlc WHERE id = :ledgerId")
+    suspend fun renameLedger(ledgerId: String, name: String, hlc: String)
+
+    @Query("UPDATE ledgers SET deleted_at = :deletedAt, updated_hlc = :hlc WHERE id = :ledgerId")
+    suspend fun softDeleteLedger(ledgerId: String, deletedAt: Long, hlc: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLedgers(items: List<LedgerEntity>)
 
@@ -36,6 +45,25 @@ interface FolioDao {
         """
     )
     fun observeAccountsWithBalance(ledgerId: String): Flow<List<AccountBalanceRow>>
+
+    @Query(
+        """
+        SELECT a.*, COALESCE(SUM(CASE WHEN t.deleted_at IS NULL THEN p.amount_minor ELSE 0 END), 0) AS balance_minor
+        FROM accounts a
+        LEFT JOIN postings p ON p.account_id = a.id
+        LEFT JOIN transactions t ON t.id = p.transaction_id
+        WHERE a.ledger_id = :ledgerId AND a.deleted_at IS NULL
+        GROUP BY a.id
+        ORDER BY a.sort_order ASC, a.name ASC
+        """
+    )
+    fun observeAllAccountsWithBalance(ledgerId: String): Flow<List<AccountBalanceRow>>
+
+    @Query("UPDATE accounts SET archived = :archived, updated_hlc = :hlc WHERE id = :accountId")
+    suspend fun setAccountArchived(accountId: String, archived: Boolean, hlc: String)
+
+    @Query("UPDATE accounts SET name = :name, updated_hlc = :hlc WHERE id = :accountId")
+    suspend fun renameAccount(accountId: String, name: String, hlc: String)
 
     @Query(
         """
@@ -70,6 +98,15 @@ interface FolioDao {
         insertPostings(postings)
     }
 
+    @Query("SELECT * FROM transactions WHERE id = :txId")
+    suspend fun getTransactionEntityById(txId: String): TransactionEntity?
+
+    @Transaction
+    suspend fun updateTransactionWithTags(tx: TransactionEntity, postings: List<PostingEntity>, tagIds: List<String>) {
+        saveTransaction(tx, postings)
+        setTagsForTransaction(tx.id, tagIds)
+    }
+
     @Transaction
     suspend fun saveTransactionsBatch(items: List<Pair<TransactionEntity, List<PostingEntity>>>) {
         if (items.isEmpty()) return
@@ -101,6 +138,26 @@ interface FolioDao {
     @Query("UPDATE transactions SET deleted_at = NULL, updated_hlc = :hlc WHERE id = :txId")
     suspend fun restoreTransaction(txId: String, hlc: String)
 
+    @Query("SELECT id FROM transactions WHERE linked_tx_id = :originalTxId AND tx_kind = 'REFUND' AND deleted_at IS NULL")
+    suspend fun findActiveRefundIdsForOriginal(originalTxId: String): List<String>
+
+    @Query("UPDATE transactions SET deleted_at = NULL, updated_hlc = :hlc WHERE id IN (:txIds)")
+    suspend fun restoreTransactionsByIds(txIds: List<String>, hlc: String)
+
+    @Transaction
+    suspend fun softDeleteWithRefunds(originalTxId: String, deletedAt: Long, hlc: String): List<String> {
+        val refundIds = findActiveRefundIdsForOriginal(originalTxId)
+        softDeleteTransaction(originalTxId, deletedAt, hlc)
+        for (id in refundIds) softDeleteTransaction(id, deletedAt, hlc)
+        return listOf(originalTxId) + refundIds
+    }
+
+    @Transaction
+    suspend fun restoreTransactionsBatch(txIds: List<String>, hlc: String) {
+        if (txIds.isEmpty()) return
+        restoreTransactionsByIds(txIds, hlc)
+    }
+
     @Query("UPDATE transactions SET reimburse_status = :status, updated_hlc = :hlc WHERE id = :txId")
     suspend fun updateReimburseStatus(txId: String, status: String, hlc: String)
 
@@ -113,13 +170,49 @@ interface FolioDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReconciliation(item: ReconciliationEntity)
 
+    @Query("SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY sort_order ASC, updated_at ASC")
+    fun observeTags(): Flow<List<TagEntity>>
+
+    @Query("SELECT * FROM transaction_tags")
+    fun observeTransactionTags(): Flow<List<TransactionTagEntity>>
+
+    @Query("SELECT COUNT(*) FROM tags WHERE deleted_at IS NULL")
+    suspend fun countActiveTags(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTag(tag: TagEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTags(tags: List<TagEntity>)
+
+    @Query("UPDATE tags SET deleted_at = :deletedAt, updated_at = :deletedAt WHERE id = :tagId")
+    suspend fun softDeleteTag(tagId: String, deletedAt: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransactionTags(items: List<TransactionTagEntity>)
+
+    @Query("DELETE FROM transaction_tags WHERE transaction_id = :txId")
+    suspend fun deleteTransactionTagsForTx(txId: String)
+
+    @Transaction
+    suspend fun setTagsForTransaction(txId: String, tagIds: List<String>) {
+        deleteTransactionTagsForTx(txId)
+        if (tagIds.isNotEmpty()) {
+            insertTransactionTags(tagIds.distinct().map { TransactionTagEntity(txId, it) })
+        }
+    }
+
     @Query("SELECT * FROM ledgers") suspend fun dumpLedgers(): List<LedgerEntity>
     @Query("SELECT * FROM accounts") suspend fun dumpAccounts(): List<AccountEntity>
     @Query("SELECT * FROM transactions") suspend fun dumpTransactions(): List<TransactionEntity>
     @Query("SELECT * FROM postings") suspend fun dumpPostings(): List<PostingEntity>
     @Query("SELECT * FROM budgets") suspend fun dumpBudgets(): List<BudgetEntity>
     @Query("SELECT * FROM reconciliations") suspend fun dumpReconciliations(): List<ReconciliationEntity>
+    @Query("SELECT * FROM tags") suspend fun dumpTags(): List<TagEntity>
+    @Query("SELECT * FROM transaction_tags") suspend fun dumpTransactionTags(): List<TransactionTagEntity>
 
+    @Query("DELETE FROM transaction_tags") suspend fun clearTransactionTags()
+    @Query("DELETE FROM tags") suspend fun clearTags()
     @Query("DELETE FROM postings") suspend fun clearPostings()
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
     @Query("DELETE FROM budgets") suspend fun clearBudgets()
@@ -139,9 +232,14 @@ interface FolioDao {
         postings: List<PostingEntity>,
         budgets: List<BudgetEntity>,
         reconciliations: List<ReconciliationEntity>,
+        tags: List<TagEntity> = emptyList(),
+        transactionTags: List<TransactionTagEntity> = emptyList(),
     ) {
+        clearTransactionTags(); clearTags()
         clearPostings(); clearTransactions(); clearBudgets(); clearReconciliations(); clearAccounts(); clearLedgers()
         upsertLedgers(ledgers); upsertAccounts(accounts); insertAllTransactions(transactions)
         insertPostings(postings); insertAllBudgets(budgets); insertAllReconciliations(reconciliations)
+        if (tags.isNotEmpty()) upsertTags(tags)
+        if (transactionTags.isNotEmpty()) insertTransactionTags(transactionTags)
     }
 }

@@ -52,11 +52,12 @@ private val previewDateFmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 fun ImportPreviewContent(
     data: BillImportResult.Ready,
     accounts: List<AccountModel>,
-    onConfirmImport: (skipDuplicates: Boolean) -> Unit,
+    onConfirmImport: (skipDuplicates: Boolean, autoZeroBalance: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalFolioColors.current
     var skipDuplicates by remember(data) { mutableStateOf(true) }
+    var autoZeroBalance by remember(data) { mutableStateOf(true) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val targetCount = if (skipDuplicates) data.importableCount else data.rows.count { it.direction != ImportedTxDirection.IGNORE }
     val sampleRows = remember(data) { data.rows.take(12) }
@@ -124,17 +125,25 @@ fun ImportPreviewContent(
                 }
             }
 
-            if (data.duplicateCount > 0) {
-                item(key = "dedupe_switch") {
-                    FolioCard {
+            item(key = "import_options") {
+                FolioCard {
+                    if (data.duplicateCount > 0) {
                         LabeledSwitchRow(
                             title = "跳过重复记录",
-                            subtitle = "按交易单号与特征哈希自动防重",
+                            subtitle = "自动识别并跳过已导入的重复账单",
                             checked = skipDuplicates,
                             onCheckedChange = { skipDuplicates = it },
                             icon = FolioIcons.CheckCircle,
                         )
+                        HairlineDivider(startIndent = 46.dp)
                     }
+                    LabeledSwitchRow(
+                        title = "导入后将涉及账户余额归零",
+                        subtitle = "自动将涉及账户余额调整为 ¥0.00（不计入收支），方便之后直接填入真实余额",
+                        checked = autoZeroBalance,
+                        onCheckedChange = { autoZeroBalance = it },
+                        icon = FolioIcons.Sliders,
+                    )
                 }
             }
 
@@ -165,7 +174,7 @@ fun ImportPreviewContent(
             PrimaryActionButton(
                 label = if (targetCount > 0) "确认导入 $targetCount 笔账单" else "没有可导入的新账单",
                 enabled = targetCount > 0,
-                onClick = { onConfirmImport(skipDuplicates) },
+                onClick = { onConfirmImport(skipDuplicates, autoZeroBalance) },
                 modifier = Modifier.fillMaxWidth(),
             )
         }

@@ -1,6 +1,8 @@
 package app.folio.feature.budget.data
 
+import androidx.room.withTransaction
 import app.folio.core.ledger.BudgetPaceEngine
+import app.folio.core.ledger.BudgetRebalanceAllocation
 import app.folio.core.ledger.BudgetRuleSpec
 import app.folio.core.ledger.HlcClock
 import app.folio.core.ledger.LedgerEngine
@@ -50,6 +52,12 @@ class BudgetRecurringRepository(
     fun observeRecurringRules(ledgerId: String = SeedData.DEFAULT_LEDGER_ID): Flow<List<RecurringRuleSpec>> =
         phase2Dao.observeRecurringRules(ledgerId).map { rows -> rows.map { it.toSpec() } }
 
+    private fun totalBudgetId(ledgerId: String): String =
+        if (ledgerId == SeedData.DEFAULT_LEDGER_ID) "budget-total-default" else "budget-total-$ledgerId"
+
+    private fun categoryBudgetId(ledgerId: String, categoryId: String): String =
+        if (ledgerId == SeedData.DEFAULT_LEDGER_ID) "budget-cat-$categoryId-default" else "budget-cat-$ledgerId-$categoryId"
+
     suspend fun saveTotalBudget(
         limit: Money,
         rolloverEnabled: Boolean,
@@ -58,7 +66,7 @@ class BudgetRecurringRepository(
         require(limit.isPositive) { "预算金额必须大于 0" }
         folioDao.upsertBudget(
             BudgetEntity(
-                id = "budget-total-default",
+                id = totalBudgetId(ledgerId),
                 ledgerId = ledgerId,
                 accountId = null,
                 yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
@@ -79,7 +87,7 @@ class BudgetRecurringRepository(
         require(limit.isPositive) { "预算金额必须大于 0" }
         folioDao.upsertBudget(
             BudgetEntity(
-                id = "budget-cat-$categoryId-default",
+                id = categoryBudgetId(ledgerId, categoryId),
                 ledgerId = ledgerId,
                 accountId = categoryId,
                 yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
@@ -90,8 +98,44 @@ class BudgetRecurringRepository(
         )
     }
 
-    suspend fun deleteCategoryBudget(categoryId: String) {
-        phase2Dao.deleteBudgetById("budget-cat-$categoryId-default")
+    suspend fun deleteTotalBudget(ledgerId: String = SeedData.DEFAULT_LEDGER_ID) {
+        phase2Dao.deleteBudgetById(totalBudgetId(ledgerId))
+    }
+
+    suspend fun deleteCategoryBudget(categoryId: String, ledgerId: String = SeedData.DEFAULT_LEDGER_ID) {
+        phase2Dao.deleteBudgetById(categoryBudgetId(ledgerId, categoryId))
+    }
+
+    suspend fun applyBudgetRebalance(
+        allocation: BudgetRebalanceAllocation,
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+    ) {
+        require(allocation.totalPreserved) { "再平衡前后月度总预算必须保持恒定" }
+        val hlc = HlcClock.now()
+        db.withTransaction {
+            folioDao.upsertBudget(
+                BudgetEntity(
+                    id = categoryBudgetId(ledgerId, allocation.fromAccountId),
+                    ledgerId = ledgerId,
+                    accountId = allocation.fromAccountId,
+                    yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
+                    limitMinor = allocation.fromNewBaseLimit.minor,
+                    updatedHlc = hlc,
+                    rolloverEnabled = allocation.fromRolloverEnabled,
+                ),
+            )
+            folioDao.upsertBudget(
+                BudgetEntity(
+                    id = categoryBudgetId(ledgerId, allocation.toAccountId),
+                    ledgerId = ledgerId,
+                    accountId = allocation.toAccountId,
+                    yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
+                    limitMinor = allocation.toNewBaseLimit.minor,
+                    updatedHlc = hlc,
+                    rolloverEnabled = allocation.toRolloverEnabled,
+                ),
+            )
+        }
     }
 
     suspend fun saveRecurringRule(

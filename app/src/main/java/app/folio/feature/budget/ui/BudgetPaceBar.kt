@@ -30,13 +30,13 @@ import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.LocalFolioColors
 
 fun paceColor(status: BudgetPaceStatus, colors: FolioColors): Color = when (status) {
-    BudgetPaceStatus.ON_TRACK -> colors.accent
+    BudgetPaceStatus.ON_TRACK -> colors.income
     BudgetPaceStatus.FAST -> colors.warning
     BudgetPaceStatus.OVER -> colors.danger
 }
 
 fun paceSoftColor(status: BudgetPaceStatus, colors: FolioColors): Color = when (status) {
-    BudgetPaceStatus.ON_TRACK -> colors.accentSoft
+    BudgetPaceStatus.ON_TRACK -> colors.incomeSoft
     BudgetPaceStatus.FAST -> colors.warningSoft
     BudgetPaceStatus.OVER -> colors.dangerSoft
 }

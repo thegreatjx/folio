@@ -1,5 +1,6 @@
 package app.folio.feature.sync.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ fun CloudSyncOverlay(
     onBackupNow: suspend (CloudSyncConfig) -> Unit,
     onRestoreLatest: suspend (CloudSyncConfig) -> Unit,
 ) {
+    BackHandler(enabled = true, onBack = onDismiss)
     val colors = LocalFolioColors.current
     val scope = rememberCoroutineScope()
     var draft by remember(syncState.config) { mutableStateOf(syncState.config) }

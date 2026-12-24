@@ -1,5 +1,6 @@
 package app.folio.ui
 
+import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.AnalyticsPeriodKind
 import app.folio.core.ledger.AnalyticsReport
 import app.folio.core.ledger.BudgetMonthSnapshot
@@ -17,26 +18,40 @@ import app.folio.core.ledger.RecurringEngine
 import app.folio.core.ledger.RecurringRuleSpec
 import app.folio.core.ledger.RunningTotals
 import app.folio.core.ledger.TransactionFilterEngine
+import app.folio.data.db.SeedData
 import app.folio.data.prefs.FolioPreferences
 import app.folio.data.prefs.UserPrefs
 import app.folio.data.repo.AccountModel
 import app.folio.data.repo.FolioRepository
+import app.folio.data.repo.LedgerModel
 import app.folio.data.repo.MonthlySummary
 import app.folio.data.repo.NetWorthSummary
 import app.folio.data.repo.ProfileStats
+import app.folio.data.repo.TagModel
 import app.folio.data.repo.TransactionItem
 import app.folio.feature.budget.data.BudgetRecurringRepository
 import app.folio.feature.quickentry.data.QuickEntryRepository
 import app.folio.feature.quickentry.data.QuickTemplateModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import java.time.LocalDate
 import java.time.YearMonth
 
 private class BaseSnapshot(
+    val ledgers: List<LedgerModel>,
+    val activeLedgerId: String,
     val accounts: List<AccountModel>,
+    val archivedAccounts: List<AccountModel>,
+    val tags: List<TagModel>,
     val accountMap: Map<String, AccountModel>,
     val allItems: List<TransactionItem>,
     val index: DailyLedgerIndex,
@@ -66,47 +81,75 @@ private data class ReportBundle(
     val report: AnalyticsReport,
 )
 
-private data class TransientUi(
+private data class PrefsAndQuickEntry(
     val prefs: UserPrefs,
     val rules: List<ParserCategoryRule>,
     val templates: List<QuickTemplateModel>,
-    val toast: UndoEvent?,
-    val lastId: String?,
 )
 
-internal fun buildFolioUiStateFlow(
+internal data class FolioStatePipeline(
+    val uiStateFlow: Flow<FolioUiState>,
+    val analyticsStateFlow: Flow<AnalyticsUiState>,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun buildFolioStatePipeline(
+    scope: CoroutineScope,
     repo: FolioRepository,
     quickEntryRepo: QuickEntryRepository,
     budgetRepo: BudgetRecurringRepository,
     preferences: FolioPreferences,
     selectedMonth: Flow<YearMonth>,
+    analyticsActive: Flow<Boolean>,
     analyticsPeriodKind: Flow<AnalyticsPeriodKind>,
     analyticsAnchorDate: Flow<LocalDate>,
     analyticsCustomRange: Flow<DateRange?>,
     netWorthMonthsBack: Flow<Int>,
     ledgerFilter: Flow<LedgerFilterState>,
-    toastEvent: Flow<UndoEvent?>,
-    lastInsertedTxId: Flow<String?>,
-): Flow<FolioUiState> {
-    val baseDataFlow = combine(
-        repo.observeAccounts(),
-        repo.observeRawTransactions(),
-        budgetRepo.observeBudgetSpecs(),
-        budgetRepo.observeRecurringRules(),
-    ) { accounts, rawTx, budgetSpecs, recurringRules ->
-        val allItems = repo.mapTransactions(rawTx, accounts)
-        BaseSnapshot(
-            accounts = accounts,
-            accountMap = accounts.associateBy { it.id },
-            allItems = allItems,
-            index = DailyLedgerIndex.build(accounts, allItems, isSortedDesc = true),
-            netWorth = repo.computeNetWorth(accounts),
-            budgetSpecs = budgetSpecs,
-            recurringRules = recurringRules,
-            refundStates = ClosedLoopEngine.computeRefundStates(allItems),
-            reimburseStates = ClosedLoopEngine.computeReimburseStates(allItems),
-        )
-    }.flowOn(Dispatchers.Default)
+): FolioStatePipeline {
+    val ledgersFlow = repo.observeLedgers()
+    val activeLedgerFlow = combine(ledgersFlow, preferences.prefs) { ledgers, prefs ->
+        val validId = ledgers.firstOrNull { it.id == prefs.activeLedgerId }?.id
+            ?: ledgers.firstOrNull()?.id
+            ?: SeedData.DEFAULT_LEDGER_ID
+        ledgers to validId
+    }.distinctUntilChanged()
+
+    val tagDataFlow = combine(
+        repo.observeTags(),
+        repo.observeTransactionTagMap(),
+    ) { tags, txTagMap -> tags to txTagMap }
+
+    val baseDataFlow = activeLedgerFlow.flatMapLatest { (ledgers, ledgerId) ->
+        combine(
+            repo.observeAllAccounts(ledgerId),
+            repo.observeRawTransactions(ledgerId),
+            tagDataFlow,
+            budgetRepo.observeBudgetSpecs(ledgerId),
+            budgetRepo.observeRecurringRules(ledgerId),
+        ) { allAccounts, rawTx, (tags, txTagMap), budgetSpecs, recurringRules ->
+            val activeAccounts = allAccounts.filter { !it.archived }
+            val archivedAccounts = allAccounts.filter {
+                it.archived && (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY)
+            }
+            val allItems = repo.mapTransactions(rawTx, allAccounts, tags, txTagMap)
+            BaseSnapshot(
+                ledgers = ledgers,
+                activeLedgerId = ledgerId,
+                accounts = activeAccounts,
+                archivedAccounts = archivedAccounts,
+                tags = tags,
+                accountMap = allAccounts.associateBy { it.id },
+                allItems = allItems,
+                index = DailyLedgerIndex.build(allAccounts, allItems, isSortedDesc = true),
+                netWorth = repo.computeNetWorth(allAccounts),
+                budgetSpecs = budgetSpecs,
+                recurringRules = recurringRules,
+                refundStates = ClosedLoopEngine.computeRefundStates(allItems),
+                reimburseStates = ClosedLoopEngine.computeReimburseStates(allItems),
+            )
+        }
+    }.flowOn(Dispatchers.Default).shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     val monthlyFlow = combine(selectedMonth, baseDataFlow) { ym, base ->
         val today = LocalDate.now()
@@ -131,33 +174,25 @@ internal fun buildFolioUiStateFlow(
 
     val monthAndFilterFlow = combine(monthlyFlow, filterFlow) { m, f -> m to f }
 
-    val analyticsReportFlow = combine(
-        analyticsPeriodKind, analyticsAnchorDate, analyticsCustomRange, selectedMonth, baseDataFlow,
-    ) { kind, anchor, custom, ym, base ->
-        val effectiveAnchor = if (kind == AnalyticsPeriodKind.MONTH) ym.atDay(1) else anchor
-        val range = base.index.resolveRange(kind, effectiveAnchor, custom)
-        ReportBundle(kind, effectiveAnchor, base.index.computeReport(kind, range, base.accountMap))
-    }.flowOn(Dispatchers.Default)
-
-    val netWorthSeriesFlow = combine(netWorthMonthsBack, baseDataFlow) { months, base ->
-        months to base.index.computeNetWorthSeries(months)
-    }.flowOn(Dispatchers.Default)
-
     val quickEntryFlow = combine(
         quickEntryRepo.observeCategoryRules(),
         quickEntryRepo.observeTemplates(),
     ) { rules, templates -> rules to templates }
 
-    val transientUiFlow = combine(
-        preferences.prefs, quickEntryFlow, toastEvent, lastInsertedTxId,
-    ) { prefs, (rules, templates), toast, lastId -> TransientUi(prefs, rules, templates, toast, lastId) }
+    val prefsAndQuickEntryFlow = combine(
+        preferences.prefs, quickEntryFlow,
+    ) { prefs, (rules, templates) -> PrefsAndQuickEntry(prefs, rules, templates) }
 
-    return combine(
-        baseDataFlow, monthAndFilterFlow, analyticsReportFlow, netWorthSeriesFlow, transientUiFlow,
-    ) { base, (m, f), reportBundle, (nwMonths, nwSeries), ui ->
+    val uiStateFlow = combine(
+        baseDataFlow, monthAndFilterFlow, prefsAndQuickEntryFlow,
+    ) { base, (m, f), ui ->
         FolioUiState(
+            ledgers = base.ledgers,
+            activeLedgerId = base.activeLedgerId,
             selectedMonth = m.ym,
             accounts = base.accounts,
+            archivedAccounts = base.archivedAccounts,
+            tags = base.tags,
             allTransactions = base.allItems,
             netWorth = base.netWorth,
             monthly = m.summary,
@@ -170,17 +205,39 @@ internal fun buildFolioUiStateFlow(
             ledgerFilter = f.filter,
             filteredTransactions = f.filtered,
             runningTotals = f.totals,
-            analyticsPeriodKind = reportBundle.kind,
-            analyticsAnchorDate = reportBundle.anchor,
-            analyticsReport = reportBundle.report,
-            netWorthSeries = nwSeries,
-            netWorthMonthsBack = nwMonths,
             prefs = ui.prefs,
             categoryRules = ui.rules,
             quickTemplates = ui.templates,
             searchQuery = f.filter.query,
-            lastInsertedTxId = ui.lastId,
-            toastEvent = ui.toast,
         )
     }
+
+    val analyticsStateFlow = analyticsActive.flatMapLatest { active ->
+        if (!active) emptyFlow()
+        else {
+            val reportFlow = combine(
+                analyticsPeriodKind, analyticsAnchorDate, analyticsCustomRange, selectedMonth, baseDataFlow,
+            ) { kind, anchor, custom, ym, base ->
+                val effectiveAnchor = if (kind == AnalyticsPeriodKind.MONTH) ym.atDay(1) else anchor
+                val range = base.index.resolveRange(kind, effectiveAnchor, custom)
+                ReportBundle(kind, effectiveAnchor, base.index.computeReport(kind, range, base.accountMap))
+            }.flowOn(Dispatchers.Default)
+
+            val netWorthSeriesFlow = combine(netWorthMonthsBack, baseDataFlow) { months, base ->
+                months to base.index.computeNetWorthSeries(months)
+            }.flowOn(Dispatchers.Default)
+
+            combine(reportFlow, netWorthSeriesFlow) { reportBundle, (nwMonths, nwSeries) ->
+                AnalyticsUiState(
+                    analyticsPeriodKind = reportBundle.kind,
+                    analyticsAnchorDate = reportBundle.anchor,
+                    analyticsReport = reportBundle.report,
+                    netWorthSeries = nwSeries,
+                    netWorthMonthsBack = nwMonths,
+                )
+            }
+        }
+    }
+
+    return FolioStatePipeline(uiStateFlow = uiStateFlow, analyticsStateFlow = analyticsStateFlow)
 }

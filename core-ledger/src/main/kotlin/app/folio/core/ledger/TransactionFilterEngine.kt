@@ -26,13 +26,15 @@ data class LedgerFilterState(
     val customRange: DateRange? = null,
     val categoryIds: Set<String> = emptySet(),
     val accountId: String? = null,
+    val tagIds: Set<String> = emptySet(),
 ) {
     val isActive: Boolean
         get() = query.isNotBlank() ||
             flowFilter != TxFlowFilter.ALL ||
             timeFilter != TxTimeFilter.CURRENT_MONTH ||
             categoryIds.isNotEmpty() ||
-            accountId != null
+            accountId != null ||
+            tagIds.isNotEmpty()
 }
 
 data class RunningTotals(
@@ -51,6 +53,8 @@ interface FilterableTxView : LedgerTxView {
     val primaryCategoryNameText: String?
     val primaryAccountNameText: String?
     val postingAccountNames: List<String>
+    val tagIds: Set<String> get() = emptySet()
+    val tagNames: List<String> get() = emptyList()
 }
 
 object TransactionFilterEngine {
@@ -66,6 +70,7 @@ object TransactionFilterEngine {
         val hasQuery = q.isNotEmpty()
         val cats = filter.categoryIds
         val accId = filter.accountId
+        val tags = filter.tagIds
         val result = ArrayList<T>()
 
         for (i in allTxs.indices) {
@@ -74,6 +79,7 @@ object TransactionFilterEngine {
             if (!matchesFlow(tx, filter.flowFilter)) continue
             if (cats.isNotEmpty() && tx.postings.none { it.accountId in cats }) continue
             if (accId != null && tx.postings.none { it.accountId == accId }) continue
+            if (tags.isNotEmpty() && tx.tagIds.none { it in tags }) continue
             if (hasQuery && !matchesQuery(tx, q)) continue
             result.add(tx)
         }
@@ -125,6 +131,7 @@ object TransactionFilterEngine {
         if (tx.payeeText?.contains(q, ignoreCase = true) == true) return true
         if (tx.primaryCategoryNameText?.contains(q, ignoreCase = true) == true) return true
         if (tx.primaryAccountNameText?.contains(q, ignoreCase = true) == true) return true
+        if (tx.tagNames.any { it.contains(q, ignoreCase = true) }) return true
         return tx.postingAccountNames.any { it.contains(q, ignoreCase = true) }
     }
 }

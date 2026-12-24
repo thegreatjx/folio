@@ -97,19 +97,21 @@ fun RefundActionCard(
     FolioCard {
         Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text("记录退款（冲抵原支出）", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                Text("记录退款", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                 Text(
                     "可退 ${maxRefundable.format()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                     color = colors.inkSecondary,
                 )
             }
+            Text("仅记账：将退款金额加回所选账户并冲减支出，不会自动向商家发起退款。", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
             LabeledFieldRow("退款金额", amountInput, { amountInput = it; err = null }, "0.00", prefix = "¥", numericOnly = true)
             Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                 FilterPill("全额退", false, { amountInput = maxRefundable.formatPlainInput(); err = null })
                 FilterPill("退一半", false, { amountInput = Money(maxRefundable.minor / 2).formatPlainInput(); err = null })
             }
             LabeledFieldRow("退款备注", refundNote, { refundNote = it }, "选填，如部分退货")
+            Text("退款到账户", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                 fundingAccounts.forEach { acc ->
                     FilterPill(acc.displayName, acc.id == accountId, { accountId = acc.id })
@@ -157,7 +159,7 @@ fun ReimburseSettleActionCard(
     FolioCard {
         Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text("报销回款核销", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                Text("报销入账", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                 Text(
                     "待收 ${remaining.format()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
@@ -189,7 +191,7 @@ fun ReimburseSettleActionCard(
             Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
                 FilterPill("取消", false, onCancel)
                 Spacer(Modifier.width(FolioSpacing.sm))
-                FilterPill("确认核销", true, {
+                FilterPill("确认入账", true, {
                     val m = parsed
                     if (m == null || !m.isPositive) {
                         err = "请输入大于 0 的到账金额"

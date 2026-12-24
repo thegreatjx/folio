@@ -40,34 +40,9 @@ fun HomeBudgetPaceCard(
     onOpenBudgetHub: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    val total = snapshot.totalBudget
+    val total = snapshot.totalBudget ?: return
 
     FolioCard {
-        if (total == null || !total.effectiveLimit.isPositive) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pressScaleClickable(pressedScale = 0.985f, haptic = FolioHaptic.TICK, onClick = onOpenBudgetHub)
-                    .padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.lg),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(FolioIcons.Sliders, null, Modifier.size(18.dp), colors.accent)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("预算节奏与固定支出", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
-                        Text("设置月度预算，实时追踪真实可自由支配余额", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                    }
-                }
-                Icon(FolioIcons.ChevronRight, null, Modifier.size(16.dp), colors.inkTertiary)
-            }
-            return@FolioCard
-        }
-
         val over = total.remaining.isNegative
         val disposable = snapshot.disposableBalance
         Column(
@@ -132,7 +107,7 @@ fun HomeBudgetPaceCard(
                         Spacer(Modifier.width(FolioSpacing.xs))
                     } else if (total.hasRolloverDelta) {
                         Text(
-                            "结转 ${if (masked) "••" else total.rolloverCarryIn.format(showSign = true)}",
+                            "上月滚入 ${if (masked) "••" else total.rolloverCarryIn.format(showSign = true)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                             color = colors.inkTertiary,
                         )

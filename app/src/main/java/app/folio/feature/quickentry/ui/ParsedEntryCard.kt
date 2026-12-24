@@ -45,7 +45,7 @@ fun ParsedEntryCard(
         ParsedEntryKind.INCOME -> "收入"
         ParsedEntryKind.TRANSFER -> "转账"
         ParsedEntryKind.REPAYMENT -> "还信用卡"
-        ParsedEntryKind.REFUND -> "退款冲抵"
+        ParsedEntryKind.REFUND -> "退款"
         ParsedEntryKind.REIMBURSE -> "待报销"
         ParsedEntryKind.LEND -> "借出"
         ParsedEntryKind.BORROW -> "借入"
@@ -89,7 +89,7 @@ fun ParsedEntryCard(
                     }
                     Text(
                         when {
-                            entry.kind == ParsedEntryKind.REFUND -> "退款将回冲「${entry.categoryName ?: "支出"}」，不虚增收入"
+                            entry.kind == ParsedEntryKind.REFUND -> "退款将扣减「${entry.categoryName ?: "支出"}」，不计入收入"
                             isSingle -> "点下方胶囊可微调任意字段（改分类自动记忆）"
                             else -> "${entry.categoryName ?: "未分类"} · $accName"
                         },
@@ -125,7 +125,7 @@ fun ParsedEntryCard(
             if (expanded) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                     if (!isSingle || entry.kind == ParsedEntryKind.EXPENSE || entry.kind == ParsedEntryKind.INCOME || entry.kind == ParsedEntryKind.REFUND) {
-                        val catPrefix = if (entry.kind == ParsedEntryKind.REFUND) "冲抵 " else ""
+                        val catPrefix = if (entry.kind == ParsedEntryKind.REFUND) "退回 " else ""
                         FilterPill("$catPrefix${entry.categoryName ?: if (isSingle) "选分类" else "分类"} ▾", true, { onEditField("cat") }, lowConfidence = entry.isLowConfidence(ParsedField.CATEGORY))
                     }
                     FilterPill("$accName ▾", false, { onEditField("acc") }, lowConfidence = entry.isLowConfidence(ParsedField.ACCOUNT))

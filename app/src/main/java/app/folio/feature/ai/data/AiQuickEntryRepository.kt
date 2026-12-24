@@ -9,7 +9,6 @@ import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.LedgerEngine
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.MonthlyRecurringSummary
-import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.ai.AiAccountOption
 import app.folio.core.ledger.ai.AiActionType
 import app.folio.core.ledger.ai.AiBillParser
@@ -68,7 +67,6 @@ class AiQuickEntryRepository(
         items: List<AiDraftItem>,
         accounts: List<AccountModel>,
         defaultAccountId: String,
-        channel: PaymentChannel = PaymentChannel.NONE,
         today: LocalDate = LocalDate.now(),
     ): List<DraftTransaction> {
         val fundingAccounts = accounts.filter {
@@ -98,58 +96,27 @@ class AiQuickEntryRepository(
             val note = item.note.trim().ifBlank { item.categoryName ?: item.action.label }
             when (item.action) {
                 AiActionType.EXPENSE -> LedgerEngine.expense(
-                    ledgerId = SeedData.DEFAULT_LEDGER_ID,
-                    occurredAt = ts,
-                    paymentAccountId = accId,
-                    expenseCategoryId = item.categoryId?.takeIf { id -> expCats.any { it.id == id } }
-                        ?: fallbackExpCatId ?: return@mapNotNull null,
-                    amount = item.amount,
-                    paymentChannel = channel,
-                    note = note,
+                    SeedData.DEFAULT_LEDGER_ID, ts, accId,
+                    item.categoryId?.takeIf { id -> expCats.any { it.id == id } } ?: fallbackExpCatId ?: return@mapNotNull null,
+                    item.amount, note = note,
                 )
                 AiActionType.INCOME -> LedgerEngine.income(
-                    ledgerId = SeedData.DEFAULT_LEDGER_ID,
-                    occurredAt = ts,
-                    targetAccountId = accId,
-                    incomeCategoryId = item.categoryId?.takeIf { id -> incCats.any { it.id == id } }
-                        ?: fallbackIncCatId ?: return@mapNotNull null,
-                    amount = item.amount,
-                    paymentChannel = channel,
-                    note = note,
+                    SeedData.DEFAULT_LEDGER_ID, ts, accId,
+                    item.categoryId?.takeIf { id -> incCats.any { it.id == id } } ?: fallbackIncCatId ?: return@mapNotNull null,
+                    item.amount, note = note,
                 )
                 AiActionType.TRANSFER -> {
                     val toId = item.toAccountId?.takeIf { id -> id != accId && fundingAccounts.any { it.id == id } }
-                        ?: fundingAccounts.firstOrNull { it.id != accId }?.id
-                        ?: return@mapNotNull null
-                    LedgerEngine.transfer(
-                        ledgerId = SeedData.DEFAULT_LEDGER_ID,
-                        occurredAt = ts,
-                        fromAccountId = accId,
-                        toAccountId = toId,
-                        amount = item.amount,
-                        fee = Money.ZERO,
-                        feeExpenseAccountId = feeCatId,
-                        note = note,
-                    )
+                        ?: fundingAccounts.firstOrNull { it.id != accId }?.id ?: return@mapNotNull null
+                    LedgerEngine.transfer(SeedData.DEFAULT_LEDGER_ID, ts, accId, toId, item.amount, fee = Money.ZERO, feeExpenseAccountId = feeCatId, note = note)
                 }
                 AiActionType.REFUND -> LedgerEngine.refund(
-                    ledgerId = SeedData.DEFAULT_LEDGER_ID,
-                    occurredAt = ts,
-                    refundToAccountId = accId,
-                    originalExpenseCategoryId = item.categoryId?.takeIf { id -> expCats.any { it.id == id } }
-                        ?: fallbackExpCatId ?: return@mapNotNull null,
-                    amount = item.amount,
-                    linkedTxId = item.linkedTxId,
-                    note = note,
+                    SeedData.DEFAULT_LEDGER_ID, ts, accId,
+                    item.categoryId?.takeIf { id -> expCats.any { it.id == id } } ?: fallbackExpCatId ?: return@mapNotNull null,
+                    item.amount, linkedTxId = item.linkedTxId, note = note,
                 )
                 AiActionType.REIMBURSEMENT -> LedgerEngine.reimburseAdvance(
-                    ledgerId = SeedData.DEFAULT_LEDGER_ID,
-                    occurredAt = ts,
-                    payAccountId = accId,
-                    receivableAccountId = reimburseAccId ?: return@mapNotNull null,
-                    amount = item.amount,
-                    paymentChannel = channel,
-                    note = note,
+                    SeedData.DEFAULT_LEDGER_ID, ts, accId, reimburseAccId ?: return@mapNotNull null, item.amount, note = note,
                 )
             }
         }

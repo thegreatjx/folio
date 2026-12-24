@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.BudgetLineProgress
 import app.folio.core.ledger.BudgetMonthSnapshot
+import app.folio.core.ledger.BudgetPaceStatus
 import app.folio.core.ledger.RecurringOccurrence
 import app.folio.core.ledger.RecurringStatus
 import app.folio.data.repo.AccountModel
@@ -29,6 +30,7 @@ import app.folio.ui.components.FilterPill
 import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HeroAmountText
 import app.folio.ui.components.HeroSurfaceCard
+import app.folio.ui.components.SoftActionButton
 import app.folio.ui.components.pressScaleClickable
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioSpacing
@@ -44,13 +46,17 @@ internal fun TotalBudgetHeroCard(snapshot: BudgetMonthSnapshot, masked: Boolean,
         Column(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.spacedBy(FolioSpacing.md)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                    Text("真实可自由支配余额", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Text(
+                        if (total == null) "月度总预算（未开启）" else "真实可自由支配余额",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
+                    )
                     total?.let { BudgetPaceBadge(it.status) }
                 }
-                FilterPill(if (total == null) "设置预算" else "调整", true, onEdit)
+                FilterPill(if (total == null) "开启预算" else "调整", true, onEdit)
             }
             if (total == null || disposable == null) {
-                Text("先设置月度总预算，即可联动待扣固定支出计算真实可支配余额。", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+                Text("不设预算完全不影响正常记账与收支统计；如需控制月度支出上限，可随时开启。", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
             } else {
                 HeroAmountText(disposable, color = if (disposable.isNegative) colors.danger else colors.inkPrimary, masked = masked)
                 BudgetPaceProgressBar(total.ratio, snapshot.timeProgress, total.status, height = 8.dp, showTodayMarker = snapshot.timeProgress in 0.01f..0.99f)
@@ -73,7 +79,7 @@ internal fun TotalBudgetHeroCard(snapshot: BudgetMonthSnapshot, masked: Boolean,
                 }
                 if (total.hasRolloverDelta) {
                     Text(
-                        "含上月结转 ${if (masked) "••••" else total.rolloverCarryIn.format(showSign = true)}",
+                        "含上月滚入 ${if (masked) "••••" else total.rolloverCarryIn.format(showSign = true)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                         color = colors.inkTertiary,
                     )
@@ -84,7 +90,13 @@ internal fun TotalBudgetHeroCard(snapshot: BudgetMonthSnapshot, masked: Boolean,
 }
 
 @Composable
-internal fun CategoryBudgetRow(line: BudgetLineProgress, timeProgress: Float, masked: Boolean, onClick: () -> Unit) {
+internal fun CategoryBudgetRow(
+    line: BudgetLineProgress,
+    timeProgress: Float,
+    masked: Boolean,
+    onRebalance: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val colors = LocalFolioColors.current
     Column(
         modifier = Modifier
@@ -101,7 +113,7 @@ internal fun CategoryBudgetRow(line: BudgetLineProgress, timeProgress: Float, ma
                     BudgetPaceBadge(line.status)
                     if (line.rolloverEnabled) {
                         Text(
-                            "结转",
+                            "滚入下月",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkSecondary,
                             modifier = Modifier.clip(CircleShape).background(colors.surfaceSubtle).padding(horizontal = 6.dp, vertical = 1.dp),
@@ -110,7 +122,7 @@ internal fun CategoryBudgetRow(line: BudgetLineProgress, timeProgress: Float, ma
                 }
                 val sub = buildString {
                     append(if (masked) "•••• / ••••" else "${line.spent.format()} / ${line.effectiveLimit.format()}")
-                    if (line.hasRolloverDelta && !masked) append("（结转 ${line.rolloverCarryIn.format(showSign = true)}）")
+                    if (line.hasRolloverDelta && !masked) append("（上月滚入 ${line.rolloverCarryIn.format(showSign = true)}）")
                 }
                 Text(sub, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary)
             }
@@ -122,6 +134,16 @@ internal fun CategoryBudgetRow(line: BudgetLineProgress, timeProgress: Float, ma
             )
         }
         BudgetPaceProgressBar(line.ratio, timeProgress, line.status, Modifier.padding(start = 50.dp), height = 8.dp, showTodayMarker = timeProgress in 0.01f..0.99f)
+        if (onRebalance != null && (line.status == BudgetPaceStatus.OVER || line.status == BudgetPaceStatus.FAST)) {
+            Row(Modifier.fillMaxWidth().padding(start = 50.dp), Arrangement.End) {
+                SoftActionButton(
+                    label = "调整预算分配",
+                    icon = FolioIcons.Scales,
+                    onClick = onRebalance,
+                    height = 32.dp,
+                )
+            }
+        }
     }
 }
 

@@ -139,6 +139,45 @@ data class ReconciliationEntity(
     @ColumnInfo(name = "adjustment_tx_id") val adjustmentTxId: String?,
 )
 
+@Serializable
+@Entity(tableName = "tags")
+data class TagEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    @ColumnInfo(name = "color_hex") val colorHex: String,
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
+)
+
+@Serializable
+@Entity(
+    tableName = "transaction_tags",
+    primaryKeys = ["transaction_id", "tag_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = TransactionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["transaction_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = TagEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tag_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index("transaction_id"),
+        Index("tag_id"),
+    ],
+)
+data class TransactionTagEntity(
+    @ColumnInfo(name = "transaction_id") val transactionId: String,
+    @ColumnInfo(name = "tag_id") val tagId: String,
+)
+
 data class AccountBalanceRow(
     @Embedded val account: AccountEntity,
     @ColumnInfo(name = "balance_minor") val balanceMinor: Long,

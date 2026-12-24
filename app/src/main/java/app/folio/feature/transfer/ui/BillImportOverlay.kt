@@ -1,5 +1,6 @@
 package app.folio.feature.transfer.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,8 +54,9 @@ fun BillImportOverlay(
     onRetryPick: () -> Unit,
     onSubmitZipPassword: (String) -> Unit,
     onConfirmMapping: (BillImportResult.NeedsMapping, BillColumnMapping) -> Unit,
-    onConfirmImport: (BillImportResult.Ready, Boolean) -> Unit,
+    onConfirmImport: (BillImportResult.Ready, Boolean, Boolean) -> Unit,
 ) {
+    BackHandler(enabled = true, onBack = onDismiss)
     val colors = LocalFolioColors.current
     val title = when (overlayState) {
         is BillImportOverlayState.Loading -> "导入账单"
@@ -101,7 +103,7 @@ fun BillImportOverlay(
                 is BillImportResult.Ready -> ImportPreviewContent(
                     data = res,
                     accounts = accounts,
-                    onConfirmImport = { skipDup -> onConfirmImport(res, skipDup) },
+                    onConfirmImport = { skipDup, autoZero -> onConfirmImport(res, skipDup, autoZero) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
                 is BillImportResult.NeedsZipPassword -> ZipPasswordContent(

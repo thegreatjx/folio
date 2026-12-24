@@ -167,6 +167,8 @@ class CloudSyncRepository(
             categoryRules = qeDao.dumpCategoryRules(),
             quickTemplates = qeDao.dumpQuickTemplates(),
             recurringRules = p2Dao.dumpRecurringRules(),
+            tags = dao.dumpTags(),
+            transactionTags = dao.dumpTransactionTags(),
         )
     }
 
@@ -188,7 +190,10 @@ class CloudSyncRepository(
 
     private suspend fun replaceLocalDatabase(s: BackupSnapshot) {
         val dao = db.dao()
-        dao.replaceAllData(s.ledgers, s.accounts, s.transactions, s.postings, s.budgets, s.reconciliations)
+        dao.replaceAllData(
+            s.ledgers, s.accounts, s.transactions, s.postings,
+            s.budgets, s.reconciliations, s.tags, s.transactionTags,
+        )
         val qeDao = db.quickEntryDao()
         qeDao.clearCategoryRules()
         qeDao.clearQuickTemplates()
