@@ -49,42 +49,92 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
 fun CloudSyncOverlay(
     syncState: CloudSyncStoredState,
     onDismiss: () -> Unit,
-    onSaveConfig: (CloudSyncConfig) -> Unit,
+    onSaveConfig: (CloudSyncConfig) -> Result<Unit>,
     onTestConnection: suspend (CloudSyncConfig) -> CloudConnectionCheckResult,
     onBackupNow: suspend (CloudSyncConfig, Boolean) -> Result<String>,
     onRestoreLatest: suspend (CloudSyncConfig) -> Unit,
 ) {
-    BackHandler(enabled = true, onBack = onDismiss)
     val colors = LocalFolioColors.current
     val scope = rememberCoroutineScope()
     var draft by remember(syncState.config) { mutableStateOf(syncState.config) }
     var testing by remember { mutableStateOf(false) }
+    var localActionRunning by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
     var feedbackText by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
     var pendingConflict by remember { mutableStateOf<CloudSyncConflictException?>(null) }
 
+    val isBusy = syncState.isSyncing || localActionRunning || testing
+    val safeDismiss: () -> Unit = {
+        if (isBusy) {
+            feedbackIsError = true
+            feedbackText = "正在执行测试或云同步，请等待完成后再关闭，以免中断备份或恢复"
+        } else {
+            onDismiss()
+        }
+    }
+    BackHandler(enabled = true, onBack = safeDismiss)
+
+    val saveDraftOrReport: () -> Boolean = {
+        val res = onSaveConfig(draft)
+        if (res.isFailure) {
+            feedbackIsError = true
+            feedbackText = res.exceptionOrNull()?.message ?: "配置保存失败，请检查安全存储状态"
+            false
+        } else true
+    }
+
     val runBackup: (Boolean) -> Unit = { forceOverwrite ->
-        onSaveConfig(draft)
-        feedbackText = null
-        scope.launch {
-            val res = onBackupNow(draft, forceOverwrite)
-            val err = res.exceptionOrNull()
-            when {
-                err is CloudSyncConflictException -> pendingConflict = err
-                err != null -> {
-                    feedbackIsError = true
-                    feedbackText = err.message ?: "云端备份失败"
+        if (!isBusy && saveDraftOrReport()) {
+            feedbackText = null
+            localActionRunning = true
+            restoring = false
+            scope.launch {
+                try {
+                    onBackupNow(draft, forceOverwrite)
+                        .onSuccess { msg ->
+                            feedbackIsError = false
+                            feedbackText = msg.ifBlank { "云端备份成功" }
+                        }
+                        .onFailure { err ->
+                            if (err is CancellationException) throw err
+                            if (err is CloudSyncConflictException) {
+                                pendingConflict = err
+                            } else {
+                                feedbackIsError = true
+                                feedbackText = err.message ?: "云端备份失败"
+                            }
+                        }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } finally {
+                    localActionRunning = false
                 }
-                else -> {
-                    feedbackIsError = false
-                    feedbackText = res.getOrNull()
+            }
+        }
+    }
+
+    val runRestore: () -> Unit = {
+        if (!isBusy && saveDraftOrReport()) {
+            feedbackText = null
+            restoring = true
+            localActionRunning = true
+            scope.launch {
+                try {
+                    onRestoreLatest(draft)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } finally {
+                    restoring = false
+                    localActionRunning = false
                 }
             }
         }
@@ -103,14 +153,23 @@ fun CloudSyncOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HeaderIconButton(FolioIcons.Close, onDismiss, "关闭")
+            HeaderIconButton(FolioIcons.Close, safeDismiss, "关闭")
             Text("云同步设置", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
-            TextButton(onClick = {
-                onSaveConfig(draft)
-                feedbackIsError = false
-                feedbackText = "配置已加密保存至本地设备"
-            }) {
-                Text("保存", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+            TextButton(
+                enabled = !isBusy,
+                onClick = {
+                    onSaveConfig(draft)
+                        .onSuccess {
+                            feedbackIsError = false
+                            feedbackText = "配置已加密保存至本地设备"
+                        }
+                        .onFailure { err ->
+                            feedbackIsError = true
+                            feedbackText = err.message ?: "配置保存失败，请检查安全存储状态"
+                        }
+                },
+            ) {
+                Text("保存", style = MaterialTheme.typography.titleSmall, color = if (isBusy) colors.inkTertiary else colors.accent)
             }
         }
 
@@ -175,12 +234,20 @@ fun CloudSyncOverlay(
                                 color = if (feedbackIsError) colors.danger else colors.income,
                             )
                         }
-                        syncState.lastSyncMessage?.takeIf { feedbackText == null }?.let { msg ->
+                        if (localActionRunning || syncState.isSyncing) {
                             Text(
-                                msg,
+                                if (restoring) "正在从云端恢复，完成前请勿关闭页面…" else "正在与云端同步，完成前请勿关闭页面…",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (syncState.lastSyncIsError) colors.danger else colors.inkSecondary,
+                                color = colors.accent,
                             )
+                        } else {
+                            syncState.lastSyncMessage?.takeIf { feedbackText == null }?.let { msg ->
+                                Text(
+                                    msg,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (syncState.lastSyncIsError) colors.danger else colors.income,
+                                )
+                            }
                         }
                         syncState.lastSyncAt?.let { ts ->
                             Text(
@@ -205,14 +272,19 @@ fun CloudSyncOverlay(
                                         testing = true
                                         feedbackText = null
                                         scope.launch {
-                                            val res = onTestConnection(draft)
-                                            feedbackIsError = !res.ok
-                                            feedbackText = if (res.ok && res.latencyMs > 0) {
-                                                "${res.message}（${res.latencyMs} ms）"
-                                            } else {
-                                                res.message
+                                            try {
+                                                val res = onTestConnection(draft)
+                                                feedbackIsError = !res.ok
+                                                feedbackText = if (res.ok && res.latencyMs > 0) {
+                                                    "${res.message}（${res.latencyMs} ms）"
+                                                } else {
+                                                    res.message
+                                                }
+                                            } catch (ce: CancellationException) {
+                                                throw ce
+                                            } finally {
+                                                testing = false
                                             }
-                                            testing = false
                                         }
                                     },
                                 horizontalArrangement = Arrangement.Center,
@@ -295,9 +367,7 @@ fun CloudSyncOverlay(
             confirmButton = {
                 TextButton(onClick = {
                     pendingConflict = null
-                    onSaveConfig(draft)
-                    feedbackText = null
-                    scope.launch { onRestoreLatest(draft) }
+                    runRestore()
                 }) {
                     Text("先从云端恢复", color = colors.accent, fontWeight = FontWeight.SemiBold)
                 }
@@ -332,9 +402,7 @@ fun CloudSyncOverlay(
             confirmButton = {
                 TextButton(onClick = {
                     confirmRestore = false
-                    onSaveConfig(draft)
-                    feedbackText = null
-                    scope.launch { onRestoreLatest(draft) }
+                    runRestore()
                 }) {
                     Text("确认恢复", color = colors.danger, fontWeight = FontWeight.SemiBold)
                 }

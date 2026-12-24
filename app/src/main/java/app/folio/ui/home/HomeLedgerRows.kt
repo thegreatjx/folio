@@ -133,8 +133,9 @@ fun TransactionRow(
     }
     val showExcludeBadge = item.excludeFromStats && !isTransferOrRepay && item.kind != TransactionKind.ADJUST
     val showReimburseBadge = item.reimburseStatus == ReimburseStatus.PENDING || item.reimburseStatus == ReimburseStatus.PARTIAL
-    val showRefundBadge = refundState != null && !masked
-    val hasMetaLine = item.subtitle.isNotBlank() || showExcludeBadge || showReimburseBadge || showRefundBadge || item.discount.isPositive
+    val showRefundBadge = refundState != null
+    val subtitleText = if (masked) item.maskedSubtitle else item.subtitle
+    val hasMetaLine = subtitleText.isNotBlank() || showExcludeBadge || showReimburseBadge || showRefundBadge || item.discount.isPositive
 
     Row(
         modifier = Modifier
@@ -181,9 +182,9 @@ fun TransactionRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
                 ) {
-                    if (item.subtitle.isNotBlank()) {
+                    if (subtitleText.isNotBlank()) {
                         Text(
-                            item.subtitle,
+                            subtitleText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                             color = colors.inkSecondary,
                             maxLines = 1,
@@ -200,9 +201,13 @@ fun TransactionRow(
                     if (showRefundBadge) {
                         refundState?.let { refund ->
                             TransactionMetaBadge(
-                                text = if (refund.isFullyRefunded) "已全退" else "已退 ${refund.refundedAmount.format()}",
-                                color = colors.income,
-                                background = colors.incomeSoft,
+                                text = when {
+                                    refund.isFullyRefunded -> "已全退"
+                                    masked -> "已退 ••••"
+                                    else -> "已退 ${refund.refundedAmount.format()}"
+                                },
+                                color = if (masked) colors.maskInk else colors.income,
+                                background = if (masked) colors.surfaceSubtle else colors.incomeSoft,
                                 tabular = true,
                             )
                         }

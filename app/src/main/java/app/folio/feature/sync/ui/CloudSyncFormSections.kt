@@ -153,11 +153,13 @@ internal fun S3ConfigSection(
                         label = preset.label,
                         selected = draft.s3Preset == preset,
                         onClick = {
+                            val usePresetRegion = draft.s3Region.isBlank() ||
+                                S3Preset.entries.any { it.defaultRegionHint == draft.s3Region }
                             onUpdate(
                                 draft.copy(
                                     s3Preset = preset,
                                     s3PathStyle = preset.defaultPathStyle,
-                                    s3Region = draft.s3Region.ifBlank { preset.defaultRegionHint },
+                                    s3Region = if (usePresetRegion) preset.defaultRegionHint else draft.s3Region,
                                 ),
                             )
                         },

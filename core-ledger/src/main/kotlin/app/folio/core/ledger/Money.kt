@@ -98,6 +98,7 @@ value class Money(val minor: Long) : Comparable<Money> {
 
     companion object {
         const val SCALE: Long = 10_000L
+        private const val MAX_FAST_INT: Long = Long.MAX_VALUE / SCALE - 1L
         private val SCALE_BD = BigDecimal.valueOf(SCALE)
         private val POW10 = longArrayOf(1L, 10L, 100L, 1_000L, 10_000L)
         private val DIGIT_TENS = CharArray(100) { ('0'.code + it / 10).toChar() }
@@ -116,7 +117,8 @@ value class Money(val minor: Long) : Comparable<Money> {
             if (i >= end) return null
 
             var neg = false; var sawSign = false; var sawDot = false; var sawDigit = false
-            var intPart = 0L; var fracPart = 0L; var fracDigits = 0; var roundUp = false
+            var intPart = 0L; var fracPart = 0L; var fracDigits = 0
+            var sawFifthFrac = false; var roundUp = false
             var idx = i
             while (idx < end) {
                 val c = raw[idx++]
@@ -131,12 +133,13 @@ value class Money(val minor: Long) : Comparable<Money> {
                         sawDigit = true
                         val d = (c - '0').toLong()
                         if (!sawDot) {
-                            if (intPart > 92_233_720_368_547L) return parseFallback(raw)
+                            if (intPart > (MAX_FAST_INT - d) / 10L) return parseFallback(raw)
                             intPart = intPart * 10L + d
                         } else if (fracDigits < 4) {
                             fracPart = fracPart * 10L + d; fracDigits++
-                        } else if (fracDigits == 4) {
-                            if (d >= 5L) roundUp = true; fracDigits++
+                        } else if (!sawFifthFrac) {
+                            if (d >= 5L) roundUp = true
+                            sawFifthFrac = true
                         }
                     }
                     else -> return parseFallback(raw)

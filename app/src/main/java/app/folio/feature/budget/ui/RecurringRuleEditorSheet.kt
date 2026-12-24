@@ -46,12 +46,21 @@ fun RecurringRuleEditorSheet(
     onDismiss: () -> Unit,
     onSave: (SaveRecurringRuleInput) -> Unit,
     onDelete: (String) -> Unit,
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
 ) {
     val colors = LocalFolioColors.current
     var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
     var amountText by remember(editing) { mutableStateOf(editing?.amount?.formatPlainInput().orEmpty()) }
     var categoryId by remember(editing, expenseCategories) {
         mutableStateOf(editing?.categoryId ?: expenseCategories.firstOrNull()?.id ?: "")
+    }
+    var activeParentId by remember(editing, expenseCategories, subcategoriesByParent) {
+        val cid = editing?.categoryId
+        mutableStateOf(
+            expenseCategories.firstOrNull { it.id == cid }?.id
+                ?: subcategoriesByParent.entries.firstOrNull { (_, subs) -> subs.any { it.id == cid } }?.key
+                ?: expenseCategories.firstOrNull()?.id.orEmpty(),
+        )
     }
     var accountId by remember(editing, fundingAccounts) {
         mutableStateOf(editing?.accountId ?: fundingAccounts.firstOrNull()?.id ?: "")
@@ -65,7 +74,7 @@ fun RecurringRuleEditorSheet(
     var confirmDelete by remember(editing) { mutableStateOf(false) }
 
     val parsedAmount = Money.parse(amountText)
-    val parsedDay = dayText.toIntOrNull()?.coerceIn(1, 31)
+    val parsedDay = dayText.toIntOrNull()?.takeIf { it in 1..31 }
 
     FolioBottomSheet(onDismiss) {
         Column(
@@ -81,7 +90,10 @@ fun RecurringRuleEditorSheet(
             Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                 LabeledFieldRow("名称", name, { name = it; errorMsg = null }, "如：房租 / 话费 / 手机分期")
                 LabeledFieldRow("金额", amountText, { amountText = it; errorMsg = null }, "0.00", prefix = "¥", numericOnly = true)
-                LabeledFieldRow("扣款日", dayText, { if (it.length <= 2) dayText = it }, "1-31", integerOnly = true)
+                LabeledFieldRow("扣款日", dayText, { if (it.length <= 2) { dayText = it; errorMsg = null } }, "1-31", integerOnly = true)
+                if (parsedDay == null) {
+                    Text("扣款日需为 1-31 的整数", style = MaterialTheme.typography.labelSmall, color = colors.danger)
+                }
                 LabeledFieldRow("截止月(选填)", endMonthText, { endMonthText = it; errorMsg = null }, "如 2027-06（分期用）")
                 LabeledFieldRow("备注(选填)", note, { note = it }, "补充说明")
             }
@@ -89,7 +101,7 @@ fun RecurringRuleEditorSheet(
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                 Text("快捷扣款日", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary, modifier = Modifier.align(Alignment.CenterVertically))
                 listOf(1, 5, 10, 15, 20, 28).forEach { d ->
-                    FilterPill("${d}日", parsedDay == d, { dayText = d.toString() })
+                    FilterPill("${d}日", parsedDay == d, { dayText = d.toString(); errorMsg = null })
                 }
             }
 
@@ -97,7 +109,17 @@ fun RecurringRuleEditorSheet(
                 Text("归属分类", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                     expenseCategories.forEach { cat ->
-                        FilterPill(cat.name, cat.id == categoryId, { categoryId = cat.id })
+                        FilterPill(cat.name, activeParentId == cat.id, { activeParentId = cat.id; categoryId = cat.id; errorMsg = null })
+                    }
+                }
+                val activeParent = expenseCategories.firstOrNull { it.id == activeParentId }
+                val activeSubs = activeParent?.let { subcategoriesByParent[it.id] }.orEmpty()
+                if (activeParent != null && activeSubs.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
+                        FilterPill("全部${activeParent.name}", categoryId == activeParent.id, { categoryId = activeParent.id; errorMsg = null })
+                        activeSubs.forEach { sub ->
+                            FilterPill(sub.name, categoryId == sub.id, { categoryId = sub.id; errorMsg = null })
+                        }
                     }
                 }
             }
@@ -140,10 +162,22 @@ fun RecurringRuleEditorSheet(
                 }
                 PrimaryActionButton(
                     label = "保存规则",
-                    enabled = name.isNotBlank() && parsedAmount != null && parsedAmount.isPositive && parsedDay != null,
+                    enabled = name.isNotBlank() && parsedAmount != null && parsedAmount.isPositive,
                     onClick = {
                         val amt = parsedAmount ?: return@PrimaryActionButton
-                        val day = parsedDay ?: return@PrimaryActionButton
+                        val day = dayText.toIntOrNull()
+                        if (day == null || day !in 1..31) {
+                            errorMsg = "扣款日必须在 1-31 之间，请修改后再保存"
+                            return@PrimaryActionButton
+                        }
+                        if (categoryId.isBlank()) {
+                            errorMsg = "请选择归属分类"
+                            return@PrimaryActionButton
+                        }
+                        if (accountId.isBlank() || fundingAccounts.none { it.id == accountId }) {
+                            errorMsg = "请选择有效的扣款账户"
+                            return@PrimaryActionButton
+                        }
                         val startYm = editing?.startYearMonth ?: defaultYearMonth
                         val parsedEnd = if (endMonthText.isBlank()) null else {
                             runCatching { YearMonth.parse(endMonthText.trim()) }.getOrNull() ?: run {

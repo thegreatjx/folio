@@ -5,12 +5,15 @@ import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.HlcClock
 import app.folio.core.ledger.LedgerEngine
+import app.folio.core.ledger.LedgerValidationException
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.ParserAccountHint
 import app.folio.core.ledger.ParserCategoryHint
 import app.folio.core.ledger.ParserCategoryRule
 import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.TransactionKind
+import app.folio.core.ledger.sync.BoundedIo
+import app.folio.core.ledger.sync.PayloadTooLargeException
 import app.folio.core.ledger.transfer.BillColumnMapping
 import app.folio.core.ledger.transfer.BillDateAndMoneyParser
 import app.folio.core.ledger.transfer.BillImportContext
@@ -22,7 +25,7 @@ import app.folio.core.ledger.transfer.ExportCsvRow
 import app.folio.core.ledger.transfer.ImportedTxDirection
 import app.folio.core.ledger.transfer.ParsedImportRow
 import app.folio.core.ledger.transfer.RawBillTable
-import app.folio.data.backup.BackupSnapshot
+import app.folio.data.backup.SnapshotRestoreHelper
 import app.folio.data.db.FolioDatabase
 import app.folio.data.db.PostingEntity
 import app.folio.data.db.SeedData
@@ -95,22 +98,7 @@ class BillTransferRepository(
     }
 
     suspend fun exportPlainJson(): ByteArray {
-        val qeDao = db.quickEntryDao()
-        val p2Dao = db.phase2Dao()
-        val snapshot = BackupSnapshot(
-            exportedAt = System.currentTimeMillis(),
-            ledgers = dao.dumpLedgers(),
-            accounts = dao.dumpAccounts(),
-            transactions = dao.dumpTransactions(),
-            postings = dao.dumpPostings(),
-            budgets = dao.dumpBudgets(),
-            reconciliations = dao.dumpReconciliations(),
-            categoryRules = qeDao.dumpCategoryRules(),
-            quickTemplates = qeDao.dumpQuickTemplates(),
-            recurringRules = p2Dao.dumpRecurringRules(),
-            tags = dao.dumpTags(),
-            transactionTags = dao.dumpTransactionTags(),
-        )
+        val snapshot = SnapshotRestoreHelper.captureSnapshot(db)
         return plainJson.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
     }
 
@@ -121,6 +109,12 @@ class BillTransferRepository(
         defaultAccountId: String?,
         ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
     ): BillImportResult {
+        if (bytes.size.toLong() > BoundedIo.MAX_BILL_IMPORT_BYTES) {
+            throw PayloadTooLargeException(
+                BoundedIo.MAX_BILL_IMPORT_BYTES,
+                BoundedIo.limitExceededMessage(BoundedIo.MAX_BILL_IMPORT_BYTES, "账单文件"),
+            )
+        }
         val ctx = buildImportContext(ledgerId, defaultAccountId)
         return parser.inspectAndParse(fileName, bytes, password, ctx)
     }
@@ -146,6 +140,12 @@ class BillTransferRepository(
         val ctx = buildImportContext(ledgerId, defaultAccountId)
         val drafts = DefaultBillImportParser.buildDrafts(rows, ctx, skipDuplicates)
         if (drafts.isEmpty()) return 0
+        val neededIds = drafts.flatMapTo(HashSet()) { d -> d.postings.map { it.accountId } }
+        val foundIds = dao.findAccountIdsInLedger(ledgerId, neededIds.toList()).toHashSet()
+        val foreignIds = neededIds.filter { it !in foundIds }
+        if (foreignIds.isNotEmpty()) {
+            throw LedgerValidationException("导入分录包含不属于当前账本的账户：${foreignIds.joinToString()}")
+        }
         val hlc = HlcClock.now()
         val batch = drafts.map { toDbEntities(it, hlc) }
         db.withTransaction {
@@ -208,7 +208,7 @@ class BillTransferRepository(
             .filter { it.accountType == AccountType.EXPENSE.name || it.accountType == AccountType.INCOME.name }
             .sortedWith(compareBy<app.folio.data.db.AccountEntity> { it.parentId != null }.thenBy { it.sortOrder })
             .map { ParserCategoryHint(it.id, it.name, it.accountType == AccountType.INCOME.name) }
-        val userRules = db.quickEntryDao().dumpCategoryRules().map {
+        val userRules = db.quickEntryDao().getCategoryRules(ledgerId).map {
             ParserCategoryRule(it.keyword, it.categoryId, it.hitCount)
         }
         val userRuleKws = userRules.mapTo(HashSet()) { it.keyword.trim().lowercase() }

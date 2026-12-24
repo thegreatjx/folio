@@ -1,5 +1,7 @@
 package app.folio.core.ledger.transfer
 
+import app.folio.core.ledger.sync.BoundedIo
+import app.folio.core.ledger.sync.PayloadTooLargeException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -29,7 +31,6 @@ internal object ZipBillExtractor {
     private const val METHOD_STORED = 0
     private const val METHOD_DEFLATED = 8
     private const val METHOD_WINZIP_AES = 99
-    private const val MAX_ENTRY_BYTES = 50 * 1024 * 1024
 
     private data class CdEntry(
         val name: String,
@@ -42,16 +43,23 @@ internal object ZipBillExtractor {
         val isAesEncrypted: Boolean,
     )
 
-    fun extractFirstBillFile(zipBytes: ByteArray, password: String?): ZipExtractResult {
+    fun extractFirstBillFile(
+        zipBytes: ByteArray,
+        password: String?,
+        maxEntryBytes: Long = BoundedIo.MAX_BILL_IMPORT_BYTES,
+    ): ZipExtractResult {
+        if (zipBytes.size.toLong() > maxEntryBytes) {
+            return ZipExtractResult.Failure(BoundedIo.limitExceededMessage(maxEntryBytes, "账单压缩包"))
+        }
         val entries = parseCentralDirectory(zipBytes)
-        if (entries.isEmpty()) return extractFallback(zipBytes)
+        if (entries.isEmpty()) return extractFallback(zipBytes, maxEntryBytes)
 
         val candidates = entries.filter { isSupportedBillEntry(it.name) }
         val target = candidates.firstOrNull { !it.name.startsWith("__MACOSX/") }
             ?: return ZipExtractResult.Failure("压缩包内未找到 .csv 或 .xlsx 账单文件")
 
-        if (target.uncompressedSize > MAX_ENTRY_BYTES) {
-            return ZipExtractResult.Failure("压缩包内账单文件过大（超过 50MB）")
+        if (target.uncompressedSize > maxEntryBytes) {
+            return ZipExtractResult.Failure(BoundedIo.limitExceededMessage(maxEntryBytes, "压缩包内账单文件"))
         }
 
         val encrypted = (target.flags and FLAG_ENCRYPTED) != 0
@@ -70,7 +78,7 @@ internal object ZipBillExtractor {
                     message = "该 ZIP 压缩包受密码保护，请输入解压密码后继续。",
                 )
             }
-            return decryptZipCryptoEntry(zipBytes, target, password)
+            return decryptZipCryptoEntry(zipBytes, target, password, maxEntryBytes)
         }
 
         val dataOffset = localDataOffset(zipBytes, target.localHeaderOffset)
@@ -80,10 +88,15 @@ internal object ZipBillExtractor {
             return ZipExtractResult.Failure("压缩包数据不完整")
         }
         val rawPayload = zipBytes.copyOfRange(dataOffset, endOffset)
-        return decompressEntry(target.name, target.method, rawPayload, target.crc32)
+        return decompressEntry(target.name, target.method, rawPayload, target.crc32, maxEntryBytes)
     }
 
-    private fun decryptZipCryptoEntry(zipBytes: ByteArray, entry: CdEntry, password: String): ZipExtractResult {
+    private fun decryptZipCryptoEntry(
+        zipBytes: ByteArray,
+        entry: CdEntry,
+        password: String,
+        maxEntryBytes: Long,
+    ): ZipExtractResult {
         val dataOffset = localDataOffset(zipBytes, entry.localHeaderOffset)
             ?: return ZipExtractResult.Failure("压缩包结构损坏，无法读取加密条目")
         val totalSize = entry.compressedSize.toInt()
@@ -101,7 +114,7 @@ internal object ZipBillExtractor {
         }
         val checkByte = ((entry.crc32 ushr 24) and 0xFF).toInt()
         // When password is wrong, either the check byte mismatches or decompression/CRC fails.
-        val decompressed = decompressEntry(entry.name, entry.method, payload, entry.crc32)
+        val decompressed = decompressEntry(entry.name, entry.method, payload, entry.crc32, maxEntryBytes)
         if (decompressed is ZipExtractResult.Extracted) {
             return decompressed
         }
@@ -113,18 +126,31 @@ internal object ZipBillExtractor {
         return ZipExtractResult.Encrypted(entryName = entry.name, wrongPassword = true, message = hint)
     }
 
-    private fun decompressEntry(name: String, method: Int, payload: ByteArray, expectedCrc: Long): ZipExtractResult {
+    private fun decompressEntry(
+        name: String,
+        method: Int,
+        payload: ByteArray,
+        expectedCrc: Long,
+        maxEntryBytes: Long,
+    ): ZipExtractResult {
         val out = try {
             when (method) {
-                METHOD_STORED -> payload
-                METHOD_DEFLATED -> inflateRaw(payload)
+                METHOD_STORED -> {
+                    if (payload.size.toLong() > maxEntryBytes) {
+                        throw PayloadTooLargeException(maxEntryBytes, BoundedIo.limitExceededMessage(maxEntryBytes, "解压后的账单文件"))
+                    }
+                    payload
+                }
+                METHOD_DEFLATED -> inflateRaw(payload, maxEntryBytes)
                 else -> return ZipExtractResult.Failure("不支持的 ZIP 压缩算法（method=$method）")
             }
+        } catch (e: PayloadTooLargeException) {
+            return ZipExtractResult.Failure(e.message ?: BoundedIo.limitExceededMessage(maxEntryBytes, "解压后的账单文件"))
         } catch (_: Exception) {
             return ZipExtractResult.Failure("解压账单失败，请检查文件是否损坏或密码是否正确")
         }
-        if (out.size > MAX_ENTRY_BYTES) {
-            return ZipExtractResult.Failure("解压后的账单文件过大（超过 50MB）")
+        if (out.size.toLong() > maxEntryBytes) {
+            return ZipExtractResult.Failure(BoundedIo.limitExceededMessage(maxEntryBytes, "解压后的账单文件"))
         }
         if (expectedCrc != 0L) {
             val actual = CRC32().apply { update(out) }.value
@@ -135,7 +161,7 @@ internal object ZipBillExtractor {
         return ZipExtractResult.Extracted(name, out)
     }
 
-    private fun inflateRaw(payload: ByteArray): ByteArray {
+    private fun inflateRaw(payload: ByteArray, maxEntryBytes: Long): ByteArray {
         val inflater = Inflater(true)
         return try {
             inflater.setInput(payload)
@@ -147,7 +173,9 @@ internal object ZipBillExtractor {
                     if (inflater.needsInput() || inflater.needsDictionary()) break
                 } else {
                     out.write(buf, 0, count)
-                    if (out.size() > MAX_ENTRY_BYTES) throw IllegalStateException("Entry too large")
+                    if (out.size().toLong() > maxEntryBytes) {
+                        throw PayloadTooLargeException(maxEntryBytes, BoundedIo.limitExceededMessage(maxEntryBytes, "解压后的账单文件"))
+                    }
                 }
             }
             out.toByteArray()
@@ -156,17 +184,29 @@ internal object ZipBillExtractor {
         }
     }
 
-    private fun extractFallback(zipBytes: ByteArray): ZipExtractResult = try {
+    internal fun extractFallback(
+        zipBytes: ByteArray,
+        maxEntryBytes: Long = BoundedIo.MAX_BILL_IMPORT_BYTES,
+    ): ZipExtractResult = try {
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && isSupportedBillEntry(entry.name) && !entry.name.startsWith("__MACOSX/")) {
-                    return ZipExtractResult.Extracted(entry.name, zis.readBytes())
+                    val declared = entry.size.takeIf { it >= 0L }
+                    val extracted = BoundedIo.readBytesLimited(
+                        input = zis,
+                        maxBytes = maxEntryBytes,
+                        declaredLength = declared,
+                        label = "解压后的账单文件",
+                    )
+                    return ZipExtractResult.Extracted(entry.name, extracted)
                 }
                 entry = zis.nextEntry
             }
             ZipExtractResult.Failure("压缩包内未找到 .csv 或 .xlsx 账单文件")
         }
+    } catch (e: PayloadTooLargeException) {
+        ZipExtractResult.Failure(e.message ?: BoundedIo.limitExceededMessage(maxEntryBytes, "解压后的账单文件"))
     } catch (e: Exception) {
         val msg = e.message.orEmpty()
         if (msg.contains("encrypted", ignoreCase = true)) {

@@ -1,5 +1,6 @@
 package app.folio.core.ledger.sync
 
+import java.security.SecureRandom
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -79,7 +80,8 @@ data class CloudSyncConfig(
 
 object CloudSyncPaths {
     private val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
-    private val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+    private val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")
+    private val random = SecureRandom()
 
     fun latestPath(prefix: String, encrypted: Boolean): String {
         val base = prefix.trim().trim('/').ifEmpty { CloudSyncConfig.DEFAULT_PREFIX }
@@ -98,10 +100,29 @@ object CloudSyncPaths {
         return "$base/history/${date.format(dateFormatter)}.$ext"
     }
 
-    fun historyPath(prefix: String, dateTime: LocalDateTime, encrypted: Boolean): String {
+    fun historyPath(
+        prefix: String,
+        dateTime: LocalDateTime,
+        encrypted: Boolean,
+        suffix: String = nextHistorySuffix(),
+    ): String {
         val base = prefix.trim().trim('/').ifEmpty { CloudSyncConfig.DEFAULT_PREFIX }
         val ext = if (encrypted) "enc" else "zip"
-        return "$base/history/${dateTime.format(dateTimeFormatter)}.$ext"
+        val cleanSuffix = suffix.trim().takeIf { it.isNotEmpty() }?.let { "_$it" }.orEmpty()
+        return "$base/history/${dateTime.format(dateTimeFormatter)}$cleanSuffix.$ext"
+    }
+
+    private fun nextHistorySuffix(): String {
+        val bytes = ByteArray(3)
+        random.nextBytes(bytes)
+        val hex = CharArray(6)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
     }
 
     fun parentDir(path: String): String? {
@@ -166,6 +187,12 @@ enum class CloudSyncConflictReason { EMPTY_LOCAL_VS_REMOTE, REMOTE_CHANGED }
 
 class CloudSyncConflictException(
     val reason: CloudSyncConflictReason,
+    userMessage: String,
+) : CloudSyncException(userMessage)
+
+class CloudSyncModeMismatchException(
+    val expectedEncrypted: Boolean,
+    val conflictingRemotePath: String,
     userMessage: String,
 ) : CloudSyncException(userMessage)
 

@@ -62,6 +62,7 @@ object SmartInputParser {
     private const val BIT_AA_HINT = 64
     private const val BIT_AA_KIND = 128
     private const val BIT_REFUND = 256
+    private const val BIT_INCOME_TRANSFER = 512
 
     private val triggerTable = FastKeywordTable(buildList {
         fun add(bit: Int, vararg ws: String) { for (w in ws) add(w to bit) }
@@ -69,10 +70,11 @@ object SmartInputParser {
         add(BIT_REIMBURSE, "报销", "垫付", "公司垫付", "代垫")
         add(BIT_LEND, "借给", "借出")
         add(BIT_BORROW, "借入", "借了")
+        add(BIT_INCOME_TRANSFER, "收到转账", "转来", "转账收款", "收到转款")
         add(BIT_TRANSFER, "转到", "转给", "转入", "转账", "提现", "充值到", "存到")
         add(BIT_REFUND, "退款", "退回", "退钱", "退货", "退费", "退单")
-        add(BIT_INCOME, "工资", "发薪", "收到", "入账", "奖金", "年终奖", "提成", "分红", "收益", "兼职", "卖二手", "闲鱼", "收到红包")
-        add(BIT_AA_HINT, "和朋友", "跟朋友", "和同事", "聚餐", "平摊", "aa")
+        add(BIT_INCOME, "收入", "收款", "进账", "工资", "发薪", "收到", "入账", "奖金", "年终奖", "提成", "分红", "收益", "兼职", "卖二手", "闲鱼", "收到红包")
+        add(BIT_AA_HINT, "和朋友", "跟朋友", "和同事", "聚餐", "平摊")
         add(BIT_AA_KIND, "aa分摊", "aa制")
     })
 
@@ -178,7 +180,7 @@ object SmartInputParser {
         val catMatch = CategoryMatcher.match(
             SmartInputAccountResolver.toLowerFast(textNoAmount), isIncome, categories, userRules,
         )
-        var note = SmartInputAccountResolver.cleanNote(textNoAmount, accRes.matchedWord)
+        var note = SmartInputAccountResolver.cleanNote(textNoAmount, accRes.matchedWords)
         if (note.isEmpty() && catMatch.category != null) note = catMatch.category.name
 
         val entry = ParsedEntry(
@@ -197,7 +199,7 @@ object SmartInputParser {
                 accRes.conf,
                 if (hasExplicitDate) 0.98f else 0.85f,
             ),
-            suggestAa = kind == ParsedEntryKind.EXPENSE && (bits and BIT_AA_HINT) != 0,
+            suggestAa = kind == ParsedEntryKind.EXPENSE && ((bits and BIT_AA_HINT) != 0 || hasStandaloneAaWord(lower)),
         )
         return entry to nextCarry
     }
@@ -262,8 +264,9 @@ object SmartInputParser {
         (bits and BIT_REIMBURSE) != 0 -> ParsedEntryKind.REIMBURSE
         (bits and BIT_LEND) != 0 -> ParsedEntryKind.LEND
         (bits and BIT_BORROW) != 0 || hasBorrowPattern(textNoAmount) -> ParsedEntryKind.BORROW
+        (bits and BIT_INCOME_TRANSFER) != 0 || hasReceivedTransferPattern(textNoAmount) -> ParsedEntryKind.INCOME
         (bits and BIT_TRANSFER) != 0 -> ParsedEntryKind.TRANSFER
-        (bits and BIT_AA_KIND) != 0 || lower.startsWith("aa") -> ParsedEntryKind.AA
+        hasAaKind(bits, lower) || startsWithStandaloneAa(lower) -> ParsedEntryKind.AA
         hasPlusSign || (bits and BIT_INCOME) != 0 -> ParsedEntryKind.INCOME
         else -> ParsedEntryKind.EXPENSE
     }
@@ -359,7 +362,7 @@ object SmartInputParser {
             end = nextEnd
             operatorCount++
         }
-        return if (operatorCount > 0) end else -1
+        return if (operatorCount > 0 && !SmartInputScanners.isNonAmountUnitAt(s, end)) end else -1
     }
 
     private fun scanArithmeticNumberEnd(s: String, start: Int): Int {
@@ -375,7 +378,7 @@ object SmartInputParser {
             i++
             var fracDigits = 0
             while (i < s.length && s[i] in '0'..'9') {
-                if (++fracDigits > 2) return -1
+                if (++fracDigits > 4) return -1
                 i++
             }
         }
@@ -406,104 +409,13 @@ object SmartInputParser {
 
     private fun scanProtectedNumberSequenceEnd(s: String, start: Int): Int {
         if (start >= s.length || s[start] !in '0'..'9') return -1
-        val dateEnd = scanIsoDateLikeEnd(s, start)
+        val dateEnd = SmartInputScanners.scanProtectedDateEnd(s, start)
         if (dateEnd > start) return dateEnd
-        val shortDateEnd = scanShortDateLikeEnd(s, start)
-        if (shortDateEnd > start) return shortDateEnd
         val hasCardLabel = hasCardLabelBefore(s, start)
         val cardEnd = scanDashedCardLikeEnd(s, start, allowTwoGroups = hasCardLabel)
         if (cardEnd > start) return cardEnd
         if (hasCardLabel) return scanArithmeticNumberEnd(s, start)
         return -1
-    }
-
-    private fun scanIsoDateLikeEnd(s: String, start: Int): Int {
-        val len = s.length
-        if (start + 4 > len) return -1
-        var i = start
-        repeat(4) {
-            if (s[i] !in '0'..'9') return -1
-            i++
-        }
-        if (i < len && s[i] in '0'..'9') return -1
-        if (i >= len || (s[i] != '-' && s[i] != '/')) return -1
-        val sep = s[i++]
-        val monthStart = i
-        var month = 0
-        while (i < len && s[i] in '0'..'9' && i - monthStart < 2) {
-            month = month * 10 + (s[i] - '0')
-            i++
-        }
-        val monthDigits = i - monthStart
-        if (monthDigits == 0 || (i < len && s[i] in '0'..'9') || month !in 1..12) return -1
-        if (i < len && s[i] == sep) {
-            i++
-            val dayStart = i
-            var day = 0
-            while (i < len && s[i] in '0'..'9' && i - dayStart < 2) {
-                day = day * 10 + (s[i] - '0')
-                i++
-            }
-            val dayDigits = i - dayStart
-            if (dayDigits == 0 || (i < len && s[i] in '0'..'9') || day !in 1..31) return -1
-            return scanOptionalTimeEnd(s, i)
-        }
-        return i
-    }
-
-    private fun scanShortDateLikeEnd(s: String, start: Int): Int {
-        if (start > 0 && (s[start - 1] in '0'..'9' || s[start - 1] == '.')) return -1
-        var i = start
-        val monthStart = i
-        var month = 0
-        while (i < s.length && s[i] in '0'..'9' && i - monthStart < 2) {
-            month = month * 10 + (s[i] - '0')
-            i++
-        }
-        val monthDigits = i - monthStart
-        if (monthDigits == 0 || month !in 1..12) return -1
-        if (i >= s.length || (s[i] != '-' && s[i] != '/')) return -1
-        i++
-        val dayStart = i
-        var day = 0
-        while (i < s.length && s[i] in '0'..'9' && i - dayStart < 2) {
-            day = day * 10 + (s[i] - '0')
-            i++
-        }
-        if (i - dayStart != 2 || day !in 1..31) return -1
-        if (i < s.length) {
-            val next = s[i]
-            if (next in '0'..'9' || next == '.' || isArithmeticOperator(next)) return -1
-        }
-        return i
-    }
-
-    private fun scanOptionalTimeEnd(s: String, dateEnd: Int): Int {
-        var i = dateEnd
-        while (i < s.length && s[i] <= ' ') i++
-        val hourStart = i
-        while (i < s.length && s[i] in '0'..'9' && i - hourStart < 2) i++
-        val hourDigits = i - hourStart
-        if (hourDigits == 0 || i >= s.length || s[i] != ':') return dateEnd
-        i++
-        val minuteStart = i
-        var minute = 0
-        while (i < s.length && s[i] in '0'..'9' && i - minuteStart < 2) {
-            minute = minute * 10 + (s[i] - '0')
-            i++
-        }
-        if (i - minuteStart != 2 || minute !in 0..59) return dateEnd
-        if (i < s.length && s[i] == ':') {
-            val secondStart = i + 1
-            var j = secondStart
-            var second = 0
-            while (j < s.length && s[j] in '0'..'9' && j - secondStart < 2) {
-                second = second * 10 + (s[j] - '0')
-                j++
-            }
-            if (j - secondStart == 2 && second in 0..59) i = j
-        }
-        return i
     }
 
     private fun scanDashedCardLikeEnd(s: String, start: Int, allowTwoGroups: Boolean): Int {
@@ -548,6 +460,48 @@ object SmartInputParser {
         }
         return false
     }
+
+    private fun hasReceivedTransferPattern(t: String): Boolean {
+        var idx = t.indexOf("收到")
+        while (idx >= 0) {
+            val transferIdx = t.indexOf("转账", idx + 2)
+            if (transferIdx in (idx + 2)..(idx + 8)) return true
+            idx = t.indexOf("收到", idx + 2)
+        }
+        return false
+    }
+
+    private fun hasAaKind(bits: Int, lower: String): Boolean {
+        if ((bits and BIT_AA_KIND) == 0) return false
+        return hasStandaloneAaPrefix(lower, "aa分摊") || hasStandaloneAaPrefix(lower, "aa制")
+    }
+
+    private fun hasStandaloneAaPrefix(lower: String, token: String): Boolean {
+        var idx = lower.indexOf(token)
+        while (idx >= 0) {
+            if (idx == 0 || !isAsciiLetter(lower[idx - 1])) return true
+            idx = lower.indexOf(token, idx + 1)
+        }
+        return false
+    }
+
+    private fun startsWithStandaloneAa(lower: String): Boolean {
+        if (!lower.startsWith("aa")) return false
+        return lower.length == 2 || !isAsciiLetter(lower[2])
+    }
+
+    private fun hasStandaloneAaWord(lower: String): Boolean {
+        var idx = lower.indexOf("aa")
+        while (idx >= 0) {
+            val leftOk = idx == 0 || !isAsciiLetter(lower[idx - 1])
+            val rightOk = idx + 2 >= lower.length || !isAsciiLetter(lower[idx + 2])
+            if (leftOk && rightOk) return true
+            idx = lower.indexOf("aa", idx + 1)
+        }
+        return false
+    }
+
+    private fun isAsciiLetter(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z')
 
     private fun hasBorrowPattern(t: String): Boolean {
         var idx = t.indexOf('向')

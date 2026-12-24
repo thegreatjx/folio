@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,12 +37,21 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.LocalPrivacyMode
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val EDIT_DATE_FMT = DateTimeFormatter.ofPattern("M月d日 HH:mm")
+
+private sealed interface EditValidationError {
+    data object InvalidAmount : EditValidationError
+    data object NoCategory : EditValidationError
+    data object NoAccount : EditValidationError
+    data object BelowRefunded : EditValidationError
+    data class Detail(val message: String) : EditValidationError
+}
 
 @Composable
 fun EditTransactionSheet(
@@ -51,6 +62,7 @@ fun EditTransactionSheet(
     onDismiss: () -> Unit,
     onSave: (DraftTransaction, List<String>) -> Unit,
     onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
+    hideAmounts: Boolean = LocalPrivacyMode.current,
 ) {
     val isExpense = tx.kind == TransactionKind.EXPENSE
     var amountInput by remember(tx.id) { mutableStateOf(tx.displayAmount.absolute.formatPlainInput()) }
@@ -60,11 +72,13 @@ fun EditTransactionSheet(
     var chosenDateTime by remember(tx.id) { mutableStateOf(LocalDateTime.ofInstant(Instant.ofEpochMilli(tx.occurredAt), ZoneId.systemDefault())) }
     var discount by remember(tx.id) { mutableStateOf(tx.discount) }
     var selectedTagIds by remember(tx.id) { mutableStateOf(tx.tags.map { it.id }.toSet()) }
-    var errorMsg by remember(tx.id) { mutableStateOf<String?>(null) }
+    var errorMsg by remember(tx.id) { mutableStateOf<EditValidationError?>(null) }
     var showAccountSheet by remember(tx.id) { mutableStateOf(false) }
     var showDateSheet by remember(tx.id) { mutableStateOf(false) }
     var showTagSheet by remember(tx.id) { mutableStateOf(false) }
     var showDiscountSheet by remember(tx.id) { mutableStateOf(false) }
+    var revealAmounts by remember(tx.id) { mutableStateOf(false) }
+    val amountsMasked = hideAmounts && !revealAmounts
 
     val fundingAccounts = remember(accounts) {
         accounts.filter { (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) && it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE }
@@ -80,11 +94,10 @@ fun EditTransactionSheet(
     val submit = {
         val amt = Money.parse(amountInput.trim())
         when {
-            amt == null || !amt.isPositive -> errorMsg = "请输入大于 0 的有效金额"
-            categoryId.isEmpty() -> errorMsg = "请选择分类"
-            accountId.isEmpty() -> errorMsg = "请选择资金账户"
-            isExpense && discount >= amt -> errorMsg = "优惠金额不能大于或等于实付金额"
-            isExpense && refundState != null && amt < refundState.refundedAmount -> errorMsg = "修改后的金额不能小于已退款金额 ${refundState.refundedAmount.format()}"
+            amt == null || !amt.isPositive -> errorMsg = EditValidationError.InvalidAmount
+            categoryId.isEmpty() -> errorMsg = EditValidationError.NoCategory
+            accountId.isEmpty() -> errorMsg = EditValidationError.NoAccount
+            isExpense && refundState != null && amt < refundState.refundedAmount -> errorMsg = EditValidationError.BelowRefunded
             else -> {
                 val ts = chosenDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                 val built = runCatching {
@@ -92,7 +105,7 @@ fun EditTransactionSheet(
                     else LedgerEngine.income(SeedData.DEFAULT_LEDGER_ID, ts, accountId, categoryId, amt, paymentChannel = PaymentChannel.NONE, payee = tx.payee, note = note.trim().ifEmpty { null }, id = tx.id)
                 }
                 built.onSuccess { errorMsg = null; onSave(it, selectedTagIds.toList()) }
-                    .onFailure { errorMsg = it.message ?: "账单数据校验未通过" }
+                    .onFailure { errorMsg = EditValidationError.Detail(it.message ?: "账单数据校验未通过") }
             }
         }
     }
@@ -106,7 +119,16 @@ fun EditTransactionSheet(
                 Text("编辑账单", style = MaterialTheme.typography.headlineSmall, color = LocalFolioColors.current.inkPrimary)
                 SoftActionButton(if (isExpense) "支出" else "收入", {}, enabled = false, height = 32.dp)
             }
-            EditAmountCard(isExpense, amountInput, { amountInput = it; errorMsg = null }, discount, refundState, { showDiscountSheet = true })
+            EditAmountCard(
+                isExpense = isExpense,
+                amountInput = amountInput,
+                onAmountChange = { amountInput = it; errorMsg = null },
+                discount = discount,
+                refundState = refundState,
+                masked = amountsMasked,
+                onToggleMask = if (hideAmounts) ({ revealAmounts = !revealAmounts }) else null,
+                onOpenDiscount = { showDiscountSheet = true },
+            )
             Text("分类", style = MaterialTheme.typography.labelMedium, color = LocalFolioColors.current.inkSecondary)
             val selectedParentId = accountMap[categoryId]?.parentId
             val activeParent = categories.firstOrNull { it.id == (selectedParentId ?: categoryId) }
@@ -127,7 +149,16 @@ fun EditTransactionSheet(
             }
             EditMetaFields(accounts, fundingAccounts, accountId, chosenDateTime, selectedTagIds.size, note, { note = it },
                 { showAccountSheet = true }, { showDateSheet = true }, { showTagSheet = true })
-            errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = LocalFolioColors.current.danger) }
+            errorMsg?.let { err ->
+                val message = when (err) {
+                    EditValidationError.InvalidAmount -> "请输入大于 0 的有效金额"
+                    EditValidationError.NoCategory -> "请选择分类"
+                    EditValidationError.NoAccount -> "请选择资金账户"
+                    EditValidationError.BelowRefunded -> if (amountsMasked) "修改后的金额不能小于已退款金额 ••••" else "修改后的金额不能小于已退款金额 ${refundState?.refundedAmount?.format().orEmpty()}"
+                    is EditValidationError.Detail -> err.message
+                }
+                Text(message, style = MaterialTheme.typography.bodySmall, color = LocalFolioColors.current.danger)
+            }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.sm)) {
                 SoftActionButton("取消", onDismiss, Modifier.weight(1f), height = 48.dp)
                 PrimaryActionButton(label = "保存修改", onClick = { submit() }, modifier = Modifier.weight(2f), height = 48.dp)
@@ -138,7 +169,14 @@ fun EditTransactionSheet(
 
     if (showDateSheet) DateTimePickerSheet(chosenDateTime, { showDateSheet = false }) { chosenDateTime = it; showDateSheet = false }
     if (showTagSheet) TagPickerSheet(tags, selectedTagIds, { id -> selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id }, onCreateTag) { showTagSheet = false }
-    if (showDiscountSheet) DiscountInputSheet(discount, { showDiscountSheet = false }) { discount = it; showDiscountSheet = false }
+    if (showDiscountSheet) {
+        EditDiscountInputSheet(
+            initialDiscount = discount,
+            onDismiss = { showDiscountSheet = false },
+            onApply = { discount = it; showDiscountSheet = false },
+            hideAmounts = hideAmounts,
+        )
+    }
     if (showAccountSheet) AccountQuickPickerSheet(fundingAccounts, accountId, { accountId = it; showAccountSheet = false; errorMsg = null }) { showAccountSheet = false }
 }
 
@@ -181,12 +219,26 @@ private fun EditCategoryStaticGrid(
 }
 
 @Composable
-private fun EditAmountCard(isExpense: Boolean, amountInput: String, onAmountChange: (String) -> Unit, discount: Money, refundState: LinkedRefundState?, onOpenDiscount: () -> Unit) {
+private fun EditAmountCard(
+    isExpense: Boolean,
+    amountInput: String,
+    onAmountChange: (String) -> Unit,
+    discount: Money,
+    refundState: LinkedRefundState?,
+    masked: Boolean,
+    onToggleMask: (() -> Unit)?,
+    onOpenDiscount: () -> Unit,
+) {
     val colors = LocalFolioColors.current
     val focusManager = LocalFocusManager.current
     FolioCard {
         Column(Modifier.fillMaxWidth().padding(FolioSpacing.lg), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-            Text(if (isExpense) "实付金额" else "收入金额", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text(if (isExpense) "实付金额" else "收入金额", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                if (onToggleMask != null) {
+                    FilterPill(if (masked) "显示金额" else "隐藏金额", !masked, onToggleMask)
+                }
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                 Text("¥", style = MaterialTheme.typography.headlineMedium, color = colors.inkSecondary)
                 BasicTextField(
@@ -195,18 +247,81 @@ private fun EditAmountCard(isExpense: Boolean, amountInput: String, onAmountChan
                     singleLine = true,
                     textStyle = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = FolioTabularFeatures, color = colors.inkPrimary, textAlign = TextAlign.Start),
                     cursorBrush = SolidColor(colors.accent),
+                    visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     modifier = Modifier.weight(1f),
                 )
             }
             if (isExpense) {
-                SoftActionButton(if (discount.isPositive) "优惠 ${discount.format()}" else "优惠 ¥0.00", onOpenDiscount, icon = FolioIcons.Percent, height = 36.dp)
+                val discountLabel = when {
+                    masked -> "优惠 ••••"
+                    discount.isPositive -> "优惠 ${discount.format()}"
+                    else -> "优惠 ¥0.00"
+                }
+                SoftActionButton(discountLabel, onOpenDiscount, icon = FolioIcons.Percent, height = 36.dp)
+                if (discount.isPositive) {
+                    val originalPrice = (Money.parse(amountInput.trim()) ?: Money.ZERO) + discount
+                    Text(
+                        if (masked) "原价 ••••（实付 + 优惠）" else "原价 ${originalPrice.format()}（实付 + 优惠）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary,
+                    )
+                }
             }
             if (isExpense && refundState != null && refundState.refundedAmount.isPositive) {
-                Text("该账单已累计退款 ${refundState.refundedAmount.format()}，修改后的金额不能小于已退款金额。", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                Text(
+                    if (masked) "该账单已累计退款 ••••，修改后的金额不能小于已退款金额。" else "该账单已累计退款 ${refundState.refundedAmount.format()}，修改后的金额不能小于已退款金额。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkSecondary,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun EditDiscountInputSheet(
+    initialDiscount: Money,
+    onDismiss: () -> Unit,
+    onApply: (Money) -> Unit,
+    hideAmounts: Boolean = LocalPrivacyMode.current,
+) {
+    val colors = LocalFolioColors.current
+    var revealAmount by remember { mutableStateOf(false) }
+    val masked = hideAmounts && !revealAmount
+    var input by remember(initialDiscount) {
+        mutableStateOf(if (initialDiscount.isPositive) initialDiscount.formatPlainInput() else "")
+    }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    FolioBottomSheet(onDismiss, scrollable = true) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text("记录立减 / 优惠", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                if (hideAmounts) {
+                    FilterPill(if (masked) "显示金额" else "隐藏金额", !masked, { revealAmount = !revealAmount })
+                }
+                if (initialDiscount.isPositive || input.isNotEmpty()) {
+                    SoftActionButton("清除", { onApply(Money.ZERO); onDismiss() }, destructive = true, height = 32.dp)
+                }
+            }
+        }
+        Text("仅记录已享立减或满减优惠，首页流水将自动展示「省 ¥X.XX」。", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+        MaskedAmountFieldRow("优惠金额", input, { input = it; err = null }, "如 5.00", prefix = "¥", masked = masked)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            listOf("2", "5", "10", "20").forEach { preset ->
+                FilterPill("¥$preset", input == preset, { input = preset; err = null })
+            }
+        }
+        err?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+        PrimaryActionButton("确认优惠", {
+            if (input.isBlank()) { onApply(Money.ZERO); onDismiss(); return@PrimaryActionButton }
+            val parsed = Money.parse(input)
+            if (parsed == null || parsed.isNegative) { err = "请输入有效的优惠金额"; return@PrimaryActionButton }
+            onApply(parsed); onDismiss()
+        }, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(FolioSpacing.sm))
     }
 }
 

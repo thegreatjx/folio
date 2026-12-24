@@ -90,14 +90,17 @@ fun ParsedEntryCard(
                             )
                         }
                     }
+                    val missingTarget = (entry.kind == ParsedEntryKind.TRANSFER || entry.kind == ParsedEntryKind.REPAYMENT) &&
+                        (entry.toAccountId == null || accountMap[entry.toAccountId] == null)
                     Text(
                         when {
+                            missingTarget -> "请点击下方「${if (entry.kind == ParsedEntryKind.TRANSFER) "转入" else "还入"}」胶囊选择目标账户"
                             entry.kind == ParsedEntryKind.REFUND -> "退款将扣减「${entry.categoryName ?: "支出"}」，不计入收入"
                             isSingle -> "点下方胶囊可微调任意字段（改分类自动记忆）"
                             else -> "${entry.categoryName ?: "未分类"} · $accName"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSingle) colors.inkTertiary else colors.inkSecondary,
+                        color = if (missingTarget) colors.danger else if (isSingle) colors.inkTertiary else colors.inkSecondary,
                     )
                 }
                 val amt = entry.amount
@@ -131,7 +134,21 @@ fun ParsedEntryCard(
                         val catPrefix = if (entry.kind == ParsedEntryKind.REFUND) "退回 " else ""
                         FilterPill("$catPrefix${entry.categoryName ?: if (isSingle) "选分类" else "分类"} ▾", true, { onEditField("cat") }, lowConfidence = entry.isLowConfidence(ParsedField.CATEGORY))
                     }
-                    FilterPill("$accName ▾", false, { onEditField("acc") }, lowConfidence = entry.isLowConfidence(ParsedField.ACCOUNT))
+                    val fromPrefix = when (entry.kind) {
+                        ParsedEntryKind.TRANSFER -> "转出："
+                        ParsedEntryKind.REPAYMENT -> "付款："
+                        else -> ""
+                    }
+                    FilterPill("$fromPrefix$accName ▾", false, { onEditField("acc") }, lowConfidence = entry.isLowConfidence(ParsedField.ACCOUNT))
+                    if (entry.kind == ParsedEntryKind.TRANSFER || entry.kind == ParsedEntryKind.REPAYMENT) {
+                        val toName = entry.toAccountId?.let { accountMap[it]?.displayName }
+                        FilterPill(
+                            label = "${if (entry.kind == ParsedEntryKind.TRANSFER) "转入" else "还入"}：${toName ?: "请选择账户"} ▾",
+                            selected = toName != null,
+                            onClick = { onEditField("toAcc") },
+                            lowConfidence = toName == null,
+                        )
+                    }
                     FilterPill("${formatQuickDate(entry.date, today)} ▾", false, { onEditField("date") })
                     if (isSingle && entry.suggestAa) FilterPill("AA 分摊?", true, onSwitchToAa, accentColor = colors.transfer)
                 }

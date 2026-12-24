@@ -96,6 +96,8 @@ fun HomeScreen(
         if (showSearch) showSearch = false else onResetFilter()
     }
 
+    LaunchedEffect(state.activeLedgerId) { showSearch = false }
+
     LaunchedEffect(lastInsertedTxId) {
         if (lastInsertedTxId != null) {
             delay(1300L)

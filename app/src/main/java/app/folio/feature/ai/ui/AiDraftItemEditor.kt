@@ -86,14 +86,16 @@ internal fun DraftItemInlineEditor(
         }
 
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.sm)) {
+            val parsedAmount = Money.parse(amountText)
+            val amountInvalid = parsedAmount == null || !parsedAmount.isPositive
             Column(Modifier.weight(0.42f), Arrangement.spacedBy(FolioSpacing.xs)) {
-                Text("金额", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                Text("金额", style = MaterialTheme.typography.labelSmall, color = if (amountInvalid) colors.danger else colors.inkSecondary)
                 PlaceholderTextField(
                     value = amountText,
                     onValueChange = { raw ->
                         val filtered = raw.filter { it in '0'..'9' || it == '.' }
                         amountText = filtered
-                        Money.parse(filtered)?.takeIf { it.isPositive }?.let { onUpdate(item.copy(amount = it)) }
+                        onUpdate(item.copy(amount = Money.parse(filtered)?.takeIf { it.isPositive } ?: Money.ZERO))
                     },
                     placeholder = "0.00",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
@@ -101,9 +103,12 @@ internal fun DraftItemInlineEditor(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(FolioRadii.control))
-                        .background(colors.surfaceSubtle)
+                        .background(if (amountInvalid) colors.dangerSoft else colors.surfaceSubtle)
                         .padding(horizontal = FolioSpacing.md, vertical = 10.dp),
                 )
+                if (amountInvalid) {
+                    Text("金额需大于 0", style = MaterialTheme.typography.labelSmall, color = colors.danger)
+                }
             }
             Column(Modifier.weight(0.58f), Arrangement.spacedBy(FolioSpacing.xs)) {
                 Text("备注", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)

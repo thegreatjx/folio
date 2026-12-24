@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +47,7 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.LocalPrivacyMode
 
 @Composable
 fun BudgetRuleEditorSheet(
@@ -75,6 +78,9 @@ fun BudgetRuleEditorSheet(
     val canSave = parsed != null && parsed.isPositive && (isTotalBudget || selectedCatId.isNotBlank())
     val focusManager = LocalFocusManager.current
     var confirmDelete by remember { mutableStateOf(false) }
+    val masked = LocalPrivacyMode.current
+    var revealAmount by remember(initialLimit) { mutableStateOf(false) }
+    val amountMasked = masked && !revealAmount
 
     FolioBottomSheet(onDismiss, scrollable = true) {
         Text(
@@ -101,6 +107,12 @@ fun BudgetRuleEditorSheet(
             }
         }
 
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text("预算金额", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+            if (masked) {
+                FilterPill(if (amountMasked) "显示金额" else "隐藏金额", !amountMasked, { revealAmount = !revealAmount })
+            }
+        }
         val fieldShape = RoundedCornerShape(FolioRadii.control)
         Row(
             Modifier
@@ -118,6 +130,7 @@ fun BudgetRuleEditorSheet(
                 onValueChange = { if (it.all { ch -> ch.isDigit() || ch == '.' }) input = it },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),
+                visualTransformation = if (amountMasked) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.weight(1f),

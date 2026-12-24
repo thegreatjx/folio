@@ -10,6 +10,7 @@ data class BudgetRuleSpec(
     val yearMonth: String,
     val limit: Money,
     val rolloverEnabled: Boolean = false,
+    val effectiveFromYm: String? = null,
 )
 
 enum class BudgetPaceStatus(val label: String) {
@@ -61,6 +62,7 @@ data class BudgetMonthSnapshot(
 object BudgetPaceEngine {
     const val DEFAULT_PERIOD = "DEFAULT"
     private const val MAX_ROLLOVER_LOOKBACK = 12
+    private const val MAX_LEGACY_ROLLOVER_LOOKBACK = 2
 
     fun computeTimeProgress(yearMonth: YearMonth, today: LocalDate = LocalDate.now()): Float {
         val currentYm = YearMonth.from(today)
@@ -93,26 +95,39 @@ object BudgetPaceEngine {
 
         val monthlyTotalExp = HashMap<YearMonth, Long>()
         val monthlyCatExp = HashMap<YearMonth, HashMap<String, Long>>()
+        val activeExpenseMonths = HashSet<YearMonth>()
+        val activeCatMonths = HashMap<String, HashSet<YearMonth>>()
+        val earliestCatExpYm = HashMap<String, YearMonth>()
         var earliestTxYm: YearMonth? = null
 
         for (i in txs.indices) {
             val tx = txs[i]
             if (tx.excludeFromStats || (tx is BudgetTxView && tx.excludeFromBudget)) continue
             val ym = YearMonth.from(tx.localDate)
-            if (earliestTxYm == null || ym.isBefore(earliestTxYm)) earliestTxYm = ym
             val postings = tx.postings
             var txExp = 0L
+            var hasExpensePosting = false
             for (j in postings.indices) {
                 val p = postings[j]
                 if (p.accountType == AccountType.EXPENSE) {
+                    hasExpensePosting = true
                     val m = p.amount.minor
                     txExp += m
                     val catMap = monthlyCatExp.getOrPut(ym) { HashMap() }
                     catMap[p.accountId] = (catMap[p.accountId] ?: 0L) + m
+                    activeCatMonths.getOrPut(p.accountId) { HashSet() }.add(ym)
+                    val prevCatYm = earliestCatExpYm[p.accountId]
+                    if (prevCatYm == null || ym.isBefore(prevCatYm)) {
+                        earliestCatExpYm[p.accountId] = ym
+                    }
                 }
             }
-            if (txExp != 0L) {
-                monthlyTotalExp[ym] = (monthlyTotalExp[ym] ?: 0L) + txExp
+            if (hasExpensePosting) {
+                activeExpenseMonths.add(ym)
+                if (earliestTxYm == null || ym.isBefore(earliestTxYm)) earliestTxYm = ym
+                if (txExp != 0L) {
+                    monthlyTotalExp[ym] = (monthlyTotalExp[ym] ?: 0L) + txExp
+                }
             }
         }
 
@@ -120,6 +135,21 @@ object BudgetPaceEngine {
         accounts.values.forEach { acc ->
             val pid = acc.parentId
             if (pid != null) childrenByParent.getOrPut(pid) { ArrayList() }.add(acc.id)
+        }
+
+        fun earliestExpenseFor(accId: String?): YearMonth? {
+            if (accId == null) return earliestTxYm
+            var minYm = earliestCatExpYm[accId]
+            val children = childrenByParent[accId]
+            if (children != null) {
+                for (k in children.indices) {
+                    val cYm = earliestCatExpYm[children[k]]
+                    if (cYm != null && (minYm == null || cYm.isBefore(minYm))) {
+                        minYm = cYm
+                    }
+                }
+            }
+            return minYm
         }
 
         val spentFn: (YearMonth, String?) -> Long = { ym, accId ->
@@ -138,6 +168,15 @@ object BudgetPaceEngine {
             }
         }
 
+        val hasActivityFn: (YearMonth, String?) -> Boolean = { ym, accId ->
+            if (accId == null) {
+                ym in activeExpenseMonths
+            } else {
+                activeCatMonths[accId]?.contains(ym) == true ||
+                    childrenByParent[accId]?.any { activeCatMonths[it]?.contains(ym) == true } == true
+            }
+        }
+
         val totalRule = resolveEffectiveRule(rulesByAcc[null].orEmpty(), yearMonth)
         val totalProgress = totalRule?.let {
             buildLineProgress(
@@ -147,7 +186,9 @@ object BudgetPaceEngine {
                 targetYm = yearMonth,
                 accRules = rulesByAcc[null].orEmpty(),
                 currentRule = it,
-                earliestTxYm = earliestTxYm,
+                earliestTxYm = earliestExpenseFor(null),
+                activeExpenseMonths = activeExpenseMonths,
+                hasActivityFn = hasActivityFn,
                 timeProgress = timeProgress,
                 spentFn = spentFn,
             )
@@ -166,7 +207,9 @@ object BudgetPaceEngine {
                 targetYm = yearMonth,
                 accRules = accRules,
                 currentRule = rule,
-                earliestTxYm = earliestTxYm,
+                earliestTxYm = earliestExpenseFor(catId),
+                activeExpenseMonths = activeExpenseMonths,
+                hasActivityFn = hasActivityFn,
                 timeProgress = timeProgress,
                 spentFn = spentFn,
             )
@@ -206,19 +249,41 @@ object BudgetPaceEngine {
         accRules: List<BudgetRuleSpec>,
         earliestTxYm: YearMonth?,
         spentFn: (YearMonth, String?) -> Long,
+        activeExpenseMonths: Set<YearMonth> = emptySet(),
+        hasActivityFn: (YearMonth, String?) -> Boolean = { ym, _ -> ym in activeExpenseMonths },
     ): Money {
+        val currentRule = resolveEffectiveRule(accRules, targetMonth) ?: return Money.ZERO
+        if (!currentRule.rolloverEnabled) return Money.ZERO
+        val currentEffectiveFrom = parseYearMonthOrNull(currentRule.effectiveFromYm)
+        if (currentEffectiveFrom != null && !currentEffectiveFrom.isBefore(targetMonth)) {
+            return Money.ZERO
+        }
+
         val explicitStart = accRules
-            .mapNotNull { if (it.yearMonth == DEFAULT_PERIOD) null else runCatching { YearMonth.parse(it.yearMonth) }.getOrNull() }
+            .mapNotNull { if (it.yearMonth == DEFAULT_PERIOD) null else parseYearMonthOrNull(it.yearMonth) }
             .minOrNull()
-        val earliestActivity = listOfNotNull(earliestTxYm, explicitStart).minOrNull() ?: return Money.ZERO
+        val earliestActivity = if (currentEffectiveFrom != null) {
+            currentEffectiveFrom
+        } else {
+            listOfNotNull(earliestTxYm, explicitStart).minOrNull() ?: return Money.ZERO
+        }
         if (!earliestActivity.isBefore(targetMonth)) return Money.ZERO
+
+        val lookbackLimit = if (currentEffectiveFrom == null && currentRule.yearMonth == DEFAULT_PERIOD && explicitStart == null) {
+            MAX_LEGACY_ROLLOVER_LOOKBACK
+        } else {
+            MAX_ROLLOVER_LOOKBACK
+        }
 
         val chain = ArrayList<Pair<YearMonth, BudgetRuleSpec>>()
         var cursor = targetMonth.minusMonths(1)
         var steps = 0
-        while (steps < MAX_ROLLOVER_LOOKBACK && !cursor.isBefore(earliestActivity)) {
+        while (steps < lookbackLimit && !cursor.isBefore(earliestActivity)) {
             val rule = resolveEffectiveRule(accRules, cursor)
             if (rule == null || !rule.rolloverEnabled) break
+            val ruleEffectiveFrom = parseYearMonthOrNull(rule.effectiveFromYm)
+            if (ruleEffectiveFrom != null && cursor.isBefore(ruleEffectiveFrom)) break
+            if (ruleEffectiveFrom == null && rule.yearMonth == DEFAULT_PERIOD && !hasActivityFn(cursor, accountId)) break
             chain.add(cursor to rule)
             cursor = cursor.minusMonths(1)
             steps++
@@ -235,6 +300,9 @@ object BudgetPaceEngine {
         return Money(carry)
     }
 
+    private fun parseYearMonthOrNull(raw: String?): YearMonth? =
+        raw?.takeIf { it.isNotBlank() }?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+
     private fun resolveEffectiveRule(accRules: List<BudgetRuleSpec>, ym: YearMonth): BudgetRuleSpec? {
         if (accRules.isEmpty()) return null
         val ymStr = ym.toString()
@@ -250,11 +318,13 @@ object BudgetPaceEngine {
         accRules: List<BudgetRuleSpec>,
         currentRule: BudgetRuleSpec,
         earliestTxYm: YearMonth?,
+        activeExpenseMonths: Set<YearMonth>,
+        hasActivityFn: (YearMonth, String?) -> Boolean,
         timeProgress: Float,
         spentFn: (YearMonth, String?) -> Long,
     ): BudgetLineProgress {
         val carryIn = if (currentRule.rolloverEnabled) {
-            computeRolloverCarryIn(accountId, targetYm, accRules, earliestTxYm, spentFn)
+            computeRolloverCarryIn(accountId, targetYm, accRules, earliestTxYm, spentFn, activeExpenseMonths, hasActivityFn)
         } else Money.ZERO
         val effective = currentRule.limit + carryIn
         val spent = Money(spentFn(targetYm, accountId))

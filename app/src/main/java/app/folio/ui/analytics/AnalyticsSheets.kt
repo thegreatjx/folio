@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.CategorySlice
 import app.folio.core.ledger.Money
 import app.folio.data.repo.TransactionItem
@@ -40,8 +41,8 @@ private data class SubcategoryBreakdownItem(
     val amountMinor: Long,
 )
 
-private fun subBucketKeyOf(tx: TransactionItem, parentCategoryId: String): String =
-    if (tx.parentCategoryId == parentCategoryId && !tx.primaryCategoryId.isNullOrBlank()) tx.primaryCategoryId else DIRECT_CATEGORY_BUCKET
+private fun subBucketKeyOf(accountId: String, rootCategoryId: String, isMergedOther: Boolean): String =
+    if (!isMergedOther && accountId != rootCategoryId) accountId else DIRECT_CATEGORY_BUCKET
 
 private fun subShadeColor(base: Color, index: Int, isDark: Boolean): Color {
     val steps = if (isDark) {
@@ -63,30 +64,52 @@ private fun subShadeColor(base: Color, index: Int, isDark: Boolean): Color {
 internal fun CategoryDrilldownSheet(
     slice: CategorySlice,
     transactions: List<TransactionItem>,
+    targetIds: Set<String>,
+    isIncome: Boolean,
     masked: Boolean,
     onDismiss: () -> Unit,
     onClickTx: (TransactionItem) -> Unit,
 ) {
     val colors = LocalFolioColors.current
     var selectedSubKey by remember(slice.categoryId) { mutableStateOf<String?>(null) }
-    val hasSubTransactions = !slice.isMergedOther && transactions.any { it.parentCategoryId == slice.categoryId }
-    val subItems = remember(slice.categoryId, slice.categoryName, slice.iconKey, transactions) {
-        transactions.groupBy { subBucketKeyOf(it, slice.categoryId) }.map { (key, txs) ->
+    val accountType = if (isIncome) AccountType.INCOME else AccountType.EXPENSE
+    val subItems = remember(slice.categoryId, slice.isMergedOther, targetIds, accountType, transactions) {
+        val totals = linkedMapOf<String, Long>()
+        val labels = mutableMapOf<String, String>()
+        val icons = mutableMapOf<String, String>()
+        transactions.forEach { tx ->
+            tx.postings.forEach { p ->
+                if (p.accountId !in targetIds || p.accountType != accountType) return@forEach
+                val key = subBucketKeyOf(p.accountId, slice.categoryId, slice.isMergedOther)
+                val signedMinor = if (isIncome) -p.amount.minor else p.amount.minor
+                totals[key] = (totals[key] ?: 0L) + signedMinor
+                labels.putIfAbsent(key, p.accountName)
+                icons.putIfAbsent(key, p.iconKey)
+            }
+        }
+        totals.filterValues { it != 0L }.map { (key, minor) ->
             val isDirect = key == DIRECT_CATEGORY_BUCKET
             SubcategoryBreakdownItem(
                 key = key,
-                label = if (isDirect) "${slice.categoryName}（未细分）" else (txs.first().primaryCategoryName ?: slice.categoryName),
-                iconKey = if (isDirect) slice.iconKey else txs.first().iconKey,
-                amountMinor = txs.sumOf { it.displayAmount.absolute.minor },
+                label = if (isDirect) "${slice.categoryName}（未细分）" else (labels[key] ?: slice.categoryName),
+                iconKey = if (isDirect) slice.iconKey else (icons[key] ?: slice.iconKey),
+                amountMinor = minor,
             )
         }.sortedByDescending { it.amountMinor }
     }
-    val totalSubMinor = subItems.sumOf { it.amountMinor }.coerceAtLeast(1L)
+    val totalSubMinor = subItems.sumOf { it.amountMinor.coerceAtLeast(0L) }.coerceAtLeast(1L)
+    val totalNetMinor = subItems.sumOf { it.amountMinor }
+    val hasSubTransactions = !slice.isMergedOther && subItems.any { it.key != DIRECT_CATEGORY_BUCKET }
     val baseColor = colors.categoryColor(slice.iconKey)
     val segmentColors = subItems.indices.map { subShadeColor(baseColor, it, colors.isDark) }
-    val filteredTransactions = remember(transactions, selectedSubKey, slice.categoryId) {
+    val filteredTransactions = remember(transactions, selectedSubKey, slice.categoryId, slice.isMergedOther, targetIds, accountType) {
         val key = selectedSubKey ?: return@remember transactions
-        transactions.filter { subBucketKeyOf(it, slice.categoryId) == key }
+        transactions.filter { tx ->
+            tx.postings.any { p ->
+                p.accountId in targetIds && p.accountType == accountType &&
+                    subBucketKeyOf(p.accountId, slice.categoryId, slice.isMergedOther) == key
+            }
+        }
     }
 
     FolioBottomSheet(onDismiss, scrollable = true) {
@@ -122,7 +145,7 @@ internal fun CategoryDrilldownSheet(
                         val availWidth = (size.width - gapPx * (subItems.size - 1)).coerceAtLeast(0f)
                         var x = 0f
                         subItems.forEachIndexed { idx, item ->
-                            val w = (availWidth * (item.amountMinor.toFloat() / totalSubMinor.toFloat())).coerceAtLeast(0f)
+                            val w = (availWidth * (item.amountMinor.coerceAtLeast(0L).toFloat() / totalSubMinor.toFloat())).coerceAtLeast(0f)
                             val endX = if (idx == subItems.lastIndex) size.width else (x + w).coerceAtMost(size.width)
                             if (endX > x) {
                                 drawRect(color = segmentColors[idx], topLeft = Offset(x, 0f), size = Size(endX - x, size.height))
@@ -134,7 +157,7 @@ internal fun CategoryDrilldownSheet(
                         SubBreakdownRow(
                             label = "全部",
                             percent = 100,
-                            amountMinor = subItems.sumOf { it.amountMinor },
+                            amountMinor = totalNetMinor,
                             leadingIcon = FolioIcons.Grid,
                             accentColor = baseColor,
                             selected = selectedSubKey == null,
@@ -145,7 +168,7 @@ internal fun CategoryDrilldownSheet(
                             val selected = selectedSubKey == item.key
                             SubBreakdownRow(
                                 label = item.label,
-                                percent = (item.amountMinor.toDouble() / totalSubMinor * 100.0).roundToInt(),
+                                percent = (item.amountMinor.coerceAtLeast(0L).toDouble() / totalSubMinor * 100.0).roundToInt(),
                                 amountMinor = item.amountMinor,
                                 leadingIcon = FolioIcons.forKey(item.iconKey),
                                 accentColor = segmentColors[idx],

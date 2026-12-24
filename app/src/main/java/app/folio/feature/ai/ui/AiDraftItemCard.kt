@@ -137,7 +137,7 @@ internal fun DraftItemCard(
                 AmountText(
                     money = displayMoney,
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                    color = amtColor,
+                    color = if (item.amount.isPositive) amtColor else colors.danger,
                     showSign = item.action != AiActionType.REIMBURSEMENT,
                     masked = false,
                 )
@@ -186,6 +186,13 @@ internal fun DraftItemCard(
             }
 
             item.warning?.let { DraftWarningBanner(it) }
+            if (!item.amount.isPositive) {
+                Text(
+                    "金额无效（需大于 0），请轻点卡片修改金额或删除该草稿",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.danger,
+                )
+            }
 
             if (expanded) {
                 HairlineDivider()

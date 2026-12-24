@@ -33,8 +33,10 @@ data class RecurringOccurrence(
     val status: RecurringStatus,
     val paidTxId: String?,
     val daysUntilDue: Int,
+    val paidAmount: Money? = null,
 ) {
     val isPaid: Boolean get() = status == RecurringStatus.PAID
+    val effectiveAmount: Money get() = paidAmount ?: rule.amount
 }
 
 data class MonthlyRecurringSummary(
@@ -68,6 +70,7 @@ object RecurringEngine {
         yearMonth: YearMonth,
         today: LocalDate = LocalDate.now(),
         postedExternalIdToTxId: Map<String, String> = emptyMap(),
+        postedExternalIdToAmount: Map<String, Money> = emptyMap(),
     ): MonthlyRecurringSummary {
         val paid = ArrayList<RecurringOccurrence>()
         val pending = ArrayList<RecurringOccurrence>()
@@ -87,10 +90,11 @@ object RecurringEngine {
                 dueDate == today -> RecurringStatus.DUE_TODAY
                 else -> RecurringStatus.UPCOMING
             }
-            val occ = RecurringOccurrence(rule, yearMonth, dueDate, extId, status, paidTxId, daysUntil)
+            val actualPaidAmount = if (paidTxId != null) postedExternalIdToAmount[extId] else null
+            val occ = RecurringOccurrence(rule, yearMonth, dueDate, extId, status, paidTxId, daysUntil, actualPaidAmount)
             if (paidTxId != null) {
                 paid.add(occ)
-                paidMinor += rule.amount.minor
+                paidMinor += (actualPaidAmount ?: rule.amount).minor
             } else {
                 pending.add(occ)
                 pendingMinor += rule.amount.minor
@@ -105,6 +109,27 @@ object RecurringEngine {
             paidTotal = Money(paidMinor),
             pendingTotal = Money(pendingMinor),
         )
+    }
+
+    fun reconcilePaidAmounts(
+        summary: MonthlyRecurringSummary,
+        postedTxAmountsById: Map<String, Money>,
+    ): MonthlyRecurringSummary {
+        if (summary.paid.isEmpty()) return summary
+        var changed = false
+        var paidMinor = 0L
+        val updatedPaid = summary.paid.map { occ ->
+            val resolved = occ.paidTxId?.let { postedTxAmountsById[it] } ?: occ.paidAmount
+            val next = if (resolved != occ.paidAmount) {
+                changed = true
+                occ.copy(paidAmount = resolved)
+            } else occ
+            paidMinor += next.effectiveAmount.minor
+            next
+        }
+        val nextPaidTotal = Money(paidMinor)
+        if (!changed && nextPaidTotal == summary.paidTotal) return summary
+        return summary.copy(paid = updatedPaid, paidTotal = nextPaidTotal)
     }
 
     fun findDueAutoPosts(

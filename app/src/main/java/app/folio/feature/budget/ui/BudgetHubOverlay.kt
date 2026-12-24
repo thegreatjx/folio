@@ -35,6 +35,7 @@ import app.folio.core.ledger.BudgetRebalanceAllocation
 import app.folio.core.ledger.BudgetRebalanceEngine
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.MonthlyRecurringSummary
+import app.folio.core.ledger.RecurringEngine
 import app.folio.core.ledger.RecurringOccurrence
 import app.folio.core.ledger.RecurringRuleSpec
 import app.folio.data.repo.AccountModel
@@ -75,6 +76,7 @@ fun BudgetHubOverlay(
     onSaveRecurringRule: (SaveRecurringRuleInput) -> Unit,
     onDeleteRecurringRule: (String) -> Unit,
     onConfirmRecurring: (RecurringOccurrence) -> Unit,
+    postedTxAmounts: Map<String, Money> = emptyMap(),
 ) {
     BackHandler(enabled = true, onBack = onDismiss)
     val colors = LocalFolioColors.current
@@ -85,6 +87,14 @@ fun BudgetHubOverlay(
     var editingRule by remember { mutableStateOf<RecurringRuleSpec?>(null) }
 
     val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE && it.parentId == null } }
+    val expenseSubcategories = remember(accounts) {
+        accounts.filter { it.type == AccountType.EXPENSE && it.parentId != null }
+            .sortedBy { it.sortOrder }
+            .groupBy { it.parentId.orEmpty() }
+    }
+    val resolvedRecurringSummary = remember(recurringSummary, postedTxAmounts) {
+        RecurringEngine.reconcilePaidAmounts(recurringSummary, postedTxAmounts)
+    }
     val fundingAccounts = remember(accounts) {
         accounts.filter {
             (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
@@ -175,18 +185,18 @@ fun BudgetHubOverlay(
                     HeroSurfaceCard {
                         Row(Modifier.fillMaxWidth().padding(FolioSpacing.xl), Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f), Arrangement.spacedBy(FolioSpacing.xs)) {
-                                Text("本月待扣 · ${recurringSummary.pending.size} 笔", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                                Text("本月待扣 · ${resolvedRecurringSummary.pending.size} 笔", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                                 AmountText(
-                                    recurringSummary.pendingTotal,
+                                    resolvedRecurringSummary.pendingTotal,
                                     style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
-                                    color = if (recurringSummary.pendingTotal.isPositive) colors.warning else colors.inkPrimary,
+                                    color = if (resolvedRecurringSummary.pendingTotal.isPositive) colors.warning else colors.inkPrimary,
                                     masked = masked,
                                 )
                             }
                             Column(Modifier.weight(1f), Arrangement.spacedBy(FolioSpacing.xs), Alignment.End) {
-                                Text("本月已扣 · ${recurringSummary.paid.size} 笔", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                                Text("本月已扣 · ${resolvedRecurringSummary.paid.size} 笔", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                                 AmountText(
-                                    recurringSummary.paidTotal,
+                                    resolvedRecurringSummary.paidTotal,
                                     style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
                                     color = colors.income,
                                     masked = masked,
@@ -195,7 +205,7 @@ fun BudgetHubOverlay(
                         }
                     }
                 }
-                if (recurringSummary.totalCount == 0) {
+                if (resolvedRecurringSummary.totalCount == 0) {
                     item(key = "rec_empty", contentType = "empty_state") {
                         MinimalEmptyState(
                             title = "暂无周期固定支出",
@@ -206,7 +216,7 @@ fun BudgetHubOverlay(
                         )
                     }
                 } else {
-                    if (recurringSummary.pending.isNotEmpty()) {
+                    if (resolvedRecurringSummary.pending.isNotEmpty()) {
                         item(key = "pending_header", contentType = "section_header") {
                             Text(
                                 "即将待扣",
@@ -216,7 +226,7 @@ fun BudgetHubOverlay(
                             )
                         }
                         items(
-                            items = recurringSummary.pending,
+                            items = resolvedRecurringSummary.pending,
                             key = { occ -> "pending_${occ.rule.id}_${occ.dueDate}" },
                             contentType = { "pending_recurring_row" },
                         ) { occ ->
@@ -227,7 +237,7 @@ fun BudgetHubOverlay(
                             }
                         }
                     }
-                    if (recurringSummary.paid.isNotEmpty()) {
+                    if (resolvedRecurringSummary.paid.isNotEmpty()) {
                         item(key = "paid_header", contentType = "section_header") {
                             Text(
                                 "本月已扣",
@@ -237,7 +247,7 @@ fun BudgetHubOverlay(
                             )
                         }
                         items(
-                            items = recurringSummary.paid,
+                            items = resolvedRecurringSummary.paid,
                             key = { occ -> "paid_${occ.rule.id}_${occ.dueDate}" },
                             contentType = { "paid_recurring_row" },
                         ) { occ ->
@@ -292,6 +302,7 @@ fun BudgetHubOverlay(
             onDismiss = { showRecurringEditor = false; editingRule = null },
             onSave = onSaveRecurringRule,
             onDelete = onDeleteRecurringRule,
+            subcategoriesByParent = expenseSubcategories,
         )
     }
 }

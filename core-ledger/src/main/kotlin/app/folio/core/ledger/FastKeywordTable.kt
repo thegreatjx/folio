@@ -24,6 +24,7 @@ internal class FastKeywordTable(entries: List<Pair<String, Int>>) {
         val fk = ArrayList<String>(entries.size)
         val fv = ArrayList<Int>(entries.size)
         for ((ch, list) in grouped) {
+            list.sortByDescending { it.first.length }
             var slot = (ch.code * 0x9E3779B9.toInt()) and mask
             while (starts[slot] != -1) slot = (slot + 1) and mask
             keys[slot] = ch
@@ -109,6 +110,42 @@ internal class FastKeywordTable(entries: List<Pair<String, Int>>) {
         }
         return bits
     }
+
+    fun matchAtPosition(lower: String, pos: Int, asciiWordBoundary: Boolean = false): Int {
+        if (pos < 0 || pos >= lower.length) return -1
+        val ch = lower[pos]
+        var slot = (ch.code * 0x9E3779B9.toInt()) and mask
+        while (true) {
+            val st = starts[slot]
+            if (st == -1) return -1
+            if (keys[slot] == ch) {
+                val en = ends[slot]
+                for (j in st until en) {
+                    val kw = kws[j]
+                    if (matchAt(lower, pos, kw) && (!asciiWordBoundary || matchesAsciiBoundary(lower, pos, kw))) {
+                        return j
+                    }
+                }
+                return -1
+            }
+            slot = (slot + 1) and mask
+        }
+    }
+
+    private fun matchesAsciiBoundary(lower: String, pos: Int, kw: String): Boolean {
+        if (!isAsciiWord(kw)) return true
+        val leftOk = pos == 0 || !isAsciiLetter(lower[pos - 1])
+        val end = pos + kw.length
+        val rightOk = end >= lower.length || !isAsciiLetter(lower[end])
+        return leftOk && rightOk
+    }
+
+    private fun isAsciiWord(s: String): Boolean {
+        for (i in s.indices) if (!isAsciiLetter(s[i])) return false
+        return s.isNotEmpty()
+    }
+
+    private fun isAsciiLetter(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z')
 
     fun keywordAt(entryIdx: Int): String = kws[entryIdx]
     fun valueAt(entryIdx: Int): Int = vals[entryIdx]

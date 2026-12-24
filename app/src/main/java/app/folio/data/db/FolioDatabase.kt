@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TagEntity::class,
         TransactionTagEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class FolioDatabase : RoomDatabase() {
@@ -136,13 +136,53 @@ abstract class FolioDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `budgets` ADD COLUMN `effective_from_ym` TEXT")
+                db.execSQL("ALTER TABLE `quick_templates` ADD COLUMN `ledger_id` TEXT NOT NULL DEFAULT '${SeedData.DEFAULT_LEDGER_ID}'")
+                db.execSQL(
+                    """
+                    UPDATE `quick_templates`
+                    SET `ledger_id` = COALESCE(
+                        (SELECT a.`ledger_id` FROM `accounts` a WHERE a.`id` = `quick_templates`.`category_id` LIMIT 1),
+                        (SELECT a.`ledger_id` FROM `accounts` a WHERE a.`id` = `quick_templates`.`account_id` LIMIT 1),
+                        '${SeedData.DEFAULT_LEDGER_ID}'
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_quick_templates_ledger_id` ON `quick_templates` (`ledger_id`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `category_rules_new` (
+                        `keyword` TEXT NOT NULL,
+                        `category_id` TEXT NOT NULL,
+                        `hit_count` INTEGER NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        `ledger_id` TEXT NOT NULL,
+                        PRIMARY KEY(`ledger_id`, `keyword`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `category_rules_new` (`keyword`, `category_id`, `hit_count`, `updated_at`, `ledger_id`)
+                    SELECT `keyword`, `category_id`, `hit_count`, `updated_at`,
+                        COALESCE((SELECT a.`ledger_id` FROM `accounts` a WHERE a.`id` = `category_rules`.`category_id` LIMIT 1), '${SeedData.DEFAULT_LEDGER_ID}')
+                    FROM `category_rules`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `category_rules`")
+                db.execSQL("ALTER TABLE `category_rules_new` RENAME TO `category_rules`")
+            }
+        }
+
         fun build(context: Context): FolioDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 FolioDatabase::class.java,
                 "folio_ledger.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
     }

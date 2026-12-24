@@ -1,7 +1,7 @@
 package app.folio.core.ledger.sync
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -18,6 +18,7 @@ class WebDavBackupProvider(
     private val password: String,
     private val connectTimeoutMs: Int = 12_000,
     private val readTimeoutMs: Int = 25_000,
+    private val maxDownloadBytes: Long = BoundedIo.MAX_BACKUP_BYTES,
 ) : CloudBackupProvider {
     override val protocol: CloudProtocol = CloudProtocol.WEBDAV
 
@@ -80,12 +81,19 @@ class WebDavBackupProvider(
         return try {
             val code = conn.responseCode
             when (code) {
-                in 200..299 -> conn.inputStream.use { it.readBytes() }
+                in 200..299 -> {
+                    val declaredLen = conn.contentLengthLong.takeIf { it >= 0L }
+                    conn.inputStream.use {
+                        BoundedIo.readBytesLimited(it, maxDownloadBytes, declaredLength = declaredLen, label = "云端快照")
+                    }
+                }
                 404 -> null
                 else -> throw CloudSyncException(formatHttpError("下载失败", code), code)
             }
         } catch (e: CloudSyncException) {
             throw e
+        } catch (e: PayloadTooLargeException) {
+            throw CloudSyncException(e.message ?: BoundedIo.limitExceededMessage(maxDownloadBytes, "云端快照"), cause = e)
         } catch (e: Exception) {
             throw CloudSyncException("WebDAV 下载失败：${e.message ?: "网络异常"}", cause = e)
         } finally {
@@ -94,21 +102,62 @@ class WebDavBackupProvider(
     }
 
     override fun headObject(path: String): RemoteObjectMeta? {
-        val conn = openConn(buildUrl(path), "HEAD")
-        return try {
+        val url = buildUrl(path)
+        val conn = openConn(url, "HEAD")
+        val fallbackToPropfind: Boolean
+        try {
             val code = conn.responseCode
-            if (code !in 200..299) return null
-            RemoteObjectMeta(
-                path = path,
-                contentLength = conn.contentLengthLong.takeIf { it >= 0L },
-                lastModified = conn.getHeaderField("Last-Modified"),
-                etag = conn.getHeaderField("ETag"),
-            )
-        } catch (_: Exception) {
-            null
+            when (code) {
+                in 200..299 -> return RemoteObjectMeta(
+                    path = path,
+                    contentLength = conn.contentLengthLong.takeIf { it >= 0L },
+                    lastModified = conn.getHeaderField("Last-Modified"),
+                    etag = conn.getHeaderField("ETag"),
+                )
+                404 -> return null
+                405 -> fallbackToPropfind = true
+                else -> throw CloudSyncException(formatHttpError("检查远端快照失败", code), code)
+            }
+        } catch (e: CloudSyncException) {
+            throw e
+        } catch (e: Exception) {
+            throw CloudSyncException("WebDAV 检查远端快照失败：${e.message ?: "网络异常"}", cause = e)
         } finally {
             conn.disconnect()
         }
+        if (fallbackToPropfind) {
+            return probeViaPropfind(path, url)
+        }
+        return null
+    }
+
+    private fun probeViaPropfind(path: String, url: String): RemoteObjectMeta? = try {
+        val resp = sendWebDavRequest(url, "PROPFIND", mapOf("Depth" to "0"), readBody = true)
+        when {
+            resp.statusCode == 404 -> null
+            resp.statusCode in 200..299 || resp.statusCode == 207 -> {
+                val body = resp.bodyText
+                if (resp.statusCode == 207 && body.contains(" 404 ") && !body.contains(" 200 ")) {
+                    null
+                } else {
+                    val etag = resp.headers["etag"] ?: extractXmlTagValue(body, "getetag")
+                    val lastModified = resp.headers["last-modified"] ?: extractXmlTagValue(body, "getlastmodified")
+                    val contentLength = extractXmlTagValue(body, "getcontentlength")?.toLongOrNull()
+                        ?: resp.headers["content-length"]?.toLongOrNull()
+                    RemoteObjectMeta(
+                        path = path,
+                        contentLength = contentLength,
+                        lastModified = lastModified,
+                        etag = etag,
+                    )
+                }
+            }
+            else -> throw CloudSyncException(formatHttpError("检查远端快照失败", resp.statusCode), resp.statusCode)
+        }
+    } catch (e: CloudSyncException) {
+        throw e
+    } catch (e: Exception) {
+        throw CloudSyncException("WebDAV 检查远端快照失败：${e.message ?: "网络异常"}", cause = e)
     }
 
     private fun ensureDirectories(dirPath: String?) {
@@ -129,11 +178,24 @@ class WebDavBackupProvider(
         }
     }
 
+    private data class RawWebDavResponse(
+        val statusCode: Int,
+        val headers: Map<String, String>,
+        val bodyText: String,
+    )
+
     private fun sendWebDavMethod(
         urlStr: String,
         method: String,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): Int {
+    ): Int = sendWebDavRequest(urlStr, method, extraHeaders, readBody = false).statusCode
+
+    private fun sendWebDavRequest(
+        urlStr: String,
+        method: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        readBody: Boolean = false,
+    ): RawWebDavResponse {
         val uri = URI(urlStr)
         val isHttps = uri.scheme.equals("https", ignoreCase = true)
         val host = uri.host ?: throw CloudSyncException("无效的 WebDAV 主机名")
@@ -158,12 +220,70 @@ class WebDavBackupProvider(
                 write(req.toByteArray(StandardCharsets.ISO_8859_1))
                 flush()
             }
-            val statusLine = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.ISO_8859_1)).readLine()
-                ?: throw CloudSyncException("WebDAV 无响应")
+            val input = BufferedInputStream(sock.getInputStream())
+            val statusLine = readHeaderLine(input) ?: throw CloudSyncException("WebDAV 无响应")
             val match = Regex("^HTTP/\\d\\.\\d\\s+(\\d{3})").find(statusLine)
                 ?: throw CloudSyncException("无法解析 WebDAV 响应：$statusLine")
-            return match.groupValues[1].toInt()
+            val statusCode = match.groupValues[1].toInt()
+            val headers = LinkedHashMap<String, String>()
+            while (true) {
+                val line = readHeaderLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                }
+            }
+            val bodyText = if (readBody) {
+                val declared = headers["content-length"]?.toLongOrNull()
+                val bytes = if (declared == 0L) {
+                    ByteArray(0)
+                } else if (declared != null && declared > 0L) {
+                    readExactLimited(input, declared, BoundedIo.MAX_ERROR_BODY_BYTES)
+                } else {
+                    BoundedIo.readBytesLimited(input, BoundedIo.MAX_ERROR_BODY_BYTES, label = "WebDAV 响应")
+                }
+                String(bytes, StandardCharsets.UTF_8)
+            } else {
+                ""
+            }
+            return RawWebDavResponse(statusCode, headers, bodyText)
         }
+    }
+
+    private fun readHeaderLine(input: BufferedInputStream): String? {
+        val out = ByteArrayOutputStream(128)
+        var sawAny = false
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (sawAny) out.toString(StandardCharsets.ISO_8859_1.name()).trimEnd('\r') else null
+            sawAny = true
+            if (b == '\n'.code) {
+                return out.toString(StandardCharsets.ISO_8859_1.name()).trimEnd('\r')
+            }
+            if (out.size() >= 8192) throw CloudSyncException("WebDAV 响应头过长")
+            out.write(b)
+        }
+    }
+
+    private fun readExactLimited(input: BufferedInputStream, declared: Long, maxBytes: Long): ByteArray {
+        if (declared > maxBytes) {
+            throw PayloadTooLargeException(maxBytes, BoundedIo.limitExceededMessage(maxBytes, "WebDAV 响应"))
+        }
+        val expected = declared.toInt()
+        val buf = ByteArray(expected)
+        var offset = 0
+        while (offset < expected) {
+            val read = input.read(buf, offset, expected - offset)
+            if (read == -1) break
+            offset += read
+        }
+        return if (offset == expected) buf else buf.copyOf(offset)
+    }
+
+    private fun extractXmlTagValue(xml: String, localTag: String): String? {
+        val regex = Regex("<(?:[A-Za-z0-9_.-]+:)?$localTag\\b[^>]*>([^<]+)</(?:[A-Za-z0-9_.-]+:)?$localTag>", RegexOption.IGNORE_CASE)
+        return regex.find(xml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun createConfiguredSocket(host: String, port: Int, isHttps: Boolean): Socket {

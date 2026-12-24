@@ -50,8 +50,9 @@ fun AnalyticsScreen(
     onQuickAddForDate: (LocalDate) -> Unit,
     onDeleteTx: (String, String?) -> Unit,
     onUpdateTx: (DraftTransaction, List<String>, () -> Unit) -> Unit,
-    onRefundTx: (TransactionItem, Money, String) -> Unit,
+    onRefundTx: (TransactionItem, Money, String, String) -> Unit,
     onSettleReimburse: (TransactionItem, Money, String, String?) -> Unit,
+    onSettleReimbursePartial: (TransactionItem, Money, String) -> Unit,
     onBuildSummary: (isYear: Boolean) -> String,
     onShowNotice: (String) -> Unit,
     onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
@@ -151,7 +152,11 @@ fun AnalyticsScreen(
                 if (report.topExpenseTxIds.isNotEmpty() && flowKindIdx == 0) {
                     item(key = "top_expenses", contentType = "top_expenses") {
                         val txById = remember(state.allTransactions) { state.allTransactions.associateBy { it.id } }
-                        val topItems = remember(report.topExpenseTxIds, txById) { report.topExpenseTxIds.mapNotNull { (id, amt) -> txById[id]?.let { it to amt } } }
+                        val topItems = remember(report.topExpenseTxIds, txById, masked) {
+                            report.topExpenseTxIds.mapNotNull { (id, amt) ->
+                                txById[id]?.let { tx -> (if (masked) tx.copy(subtitle = tx.maskedSubtitle) else tx) to amt }
+                            }
+                        }
                         if (topItems.isNotEmpty()) TopExpensesCard(topItems, masked) { inspectingTx = it }
                     }
                 }
@@ -188,15 +193,21 @@ fun AnalyticsScreen(
 
     drilldownSlice?.let { (slice, isIncome) ->
         val range = report?.range
-        val targetIds = remember(slice) { if (slice.isMergedOther) slice.mergedCategoryIds.toSet() else (setOf(slice.categoryId) + slice.childCategoryIds) }
-        val matchingTxs = remember(state.allTransactions, range, targetIds, isIncome) {
+        val targetIds = remember(slice, state.accounts) {
+            val baseIds = if (slice.isMergedOther) slice.mergedCategoryIds else listOf(slice.categoryId) + slice.childCategoryIds
+            val roots = baseIds.toSet()
+            val childIds = state.accounts.filter { acc -> acc.parentId != null && acc.parentId in roots }.map { it.id }
+            (baseIds + childIds).toSet()
+        }
+        val accountType = if (isIncome) AccountType.INCOME else AccountType.EXPENSE
+        val matchingTxs = remember(state.allTransactions, range, targetIds, accountType) {
             if (range == null) emptyList() else state.allTransactions.filter { tx ->
                 !tx.excludeFromStats && tx.localDate in range && tx.postings.any { p ->
-                    p.accountId in targetIds && ((isIncome && p.accountType == AccountType.INCOME) || (!isIncome && p.accountType == AccountType.EXPENSE))
+                    p.accountId in targetIds && p.accountType == accountType
                 }
             }.sortedByDescending { it.displayAmount.absolute.minor }
         }
-        CategoryDrilldownSheet(slice, matchingTxs, masked, { drilldownSlice = null }) { drilldownSlice = null; inspectingTx = it }
+        CategoryDrilldownSheet(slice, matchingTxs, targetIds, isIncome, masked, { drilldownSlice = null }) { drilldownSlice = null; inspectingTx = it }
     }
 
     if (showCustomRangeSheet) {
@@ -214,8 +225,10 @@ fun AnalyticsScreen(
             onUpdateTx = onUpdateTx,
             onDismiss = { inspectingTx = null },
             onDelete = { onDeleteTx(tx.id, tx.title); inspectingTx = null },
-            onRefund = { amt, accId -> onRefundTx(tx, amt, accId); inspectingTx = null },
+            onRefund = { amt, accId -> onRefundTx(tx, amt, accId, ""); inspectingTx = null },
+            onRefundWithNote = { amt, accId, note -> onRefundTx(tx, amt, accId, note); inspectingTx = null },
             onSettleReimburse = { amt, accId, catId -> onSettleReimburse(tx, amt, accId, catId); inspectingTx = null },
+            onSettleReimbursePartial = { amt, accId -> onSettleReimbursePartial(tx, amt, accId); inspectingTx = null },
             onCreateTag = onCreateTag,
         )
     }

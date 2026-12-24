@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun AiSettingsCard(
     aiState: AiStoredState,
-    onSaveConfig: (AiConfig) -> Unit,
+    onSaveConfig: (AiConfig) -> Result<Unit>,
     onTestConnection: suspend (AiConfig) -> AiConnectionResult,
     modifier: Modifier = Modifier,
 ) {
@@ -156,7 +156,12 @@ fun AiSettingsCard(
                     cornerRadius = FolioRadii.control,
                     onClick = {
                         onSaveConfig(draft)
-                        localHint = true to if (draft.apiKey.isBlank()) "已清空 API Key，回到纯离线模式" else "已加密保存至本机"
+                            .onSuccess {
+                                localHint = true to if (draft.apiKey.isBlank()) "已清空 API Key，回到纯离线模式" else "已加密保存至本机"
+                            }
+                            .onFailure { err ->
+                                localHint = false to ("保存失败：${err.message ?: "无法写入安全存储"}")
+                            }
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -172,11 +177,16 @@ fun AiSettingsCard(
                             haptic = FolioHaptic.TICK,
                         ) {
                             onSaveConfig(draft)
-                            localHint = null
-                            scope.launch {
-                                val res = onTestConnection(draft)
-                                localHint = res.ok to res.message
-                            }
+                                .onSuccess {
+                                    localHint = null
+                                    scope.launch {
+                                        val res = onTestConnection(draft)
+                                        localHint = res.ok to res.message
+                                    }
+                                }
+                                .onFailure { err ->
+                                    localHint = false to ("保存失败，未执行连通测试：${err.message ?: "无法写入安全存储"}")
+                                }
                         },
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
@@ -202,8 +212,14 @@ fun AiSettingsCard(
             subtitle = "遇到满减、AA 或复杂长句时，自动整理账单草稿供核对",
             checked = enabled,
             onCheckedChange = { on ->
-                enabled = on
                 onSaveConfig(draft.copy(enabled = on))
+                    .onSuccess {
+                        enabled = on
+                        localHint = null
+                    }
+                    .onFailure { err ->
+                        localHint = false to ("开关保存失败，已保持原状态：${err.message ?: "无法写入安全存储"}")
+                    }
             },
             icon = FolioIcons.Sparkle,
         )

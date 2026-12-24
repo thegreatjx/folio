@@ -163,50 +163,65 @@ fun AiDraftConfirmOverlay(
         }
 
         HairlineDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .padding(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("共 ${drafts.size} 笔草稿", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+        val invalidAmountCount = drafts.count { !it.amount.isPositive }
+        val canConfirm = drafts.isNotEmpty() && invalidAmountCount == 0
+        Column(Modifier.fillMaxWidth().background(colors.surface)) {
+            if (invalidAmountCount > 0) {
                 Text(
-                    summaryHeadline,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = if (summaryHeadline.length > 12) 14.sp else 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = FolioTabularFeatures,
-                    ),
-                    color = colors.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    "有 $invalidAmountCount 笔草稿金额为空或为 0（需大于 0），请修改金额或删除后再确认",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.danger,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = FolioSpacing.screenHorizontal)
+                        .padding(top = FolioSpacing.md),
                 )
             }
-            PrimaryActionButton(
-                label = if (drafts.isEmpty()) "无草稿" else "确认入账（${drafts.size} 笔）",
-                enabled = drafts.isNotEmpty(),
-                height = 46.dp,
-                cornerRadius = FolioRadii.control,
-                onClick = {
-                    val committed = drafts.toList()
-                    for (item in committed) {
-                        val origCat = originalCatById[item.id]
-                        val nextCat = item.categoryId
-                        if (nextCat != null && nextCat != origCat &&
-                            (item.action == AiActionType.EXPENSE || item.action == AiActionType.INCOME)
-                        ) {
-                            SmartInputParser.extractLearningKeyword(item.note)?.let { kw ->
-                                onLearnCategoryRule(kw, nextCat)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("共 ${drafts.size} 笔草稿", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                    Text(
+                        summaryHeadline,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = if (summaryHeadline.length > 12) 14.sp else 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = FolioTabularFeatures,
+                        ),
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                PrimaryActionButton(
+                    label = if (drafts.isEmpty()) "无草稿" else "确认入账（${drafts.size} 笔）",
+                    enabled = canConfirm,
+                    height = 46.dp,
+                    cornerRadius = FolioRadii.control,
+                    onClick = {
+                        if (!canConfirm) return@PrimaryActionButton
+                        val committed = drafts.toList()
+                        for (item in committed) {
+                            val origCat = originalCatById[item.id]
+                            val nextCat = item.categoryId
+                            if (nextCat != null && nextCat != origCat &&
+                                (item.action == AiActionType.EXPENSE || item.action == AiActionType.INCOME)
+                            ) {
+                                SmartInputParser.extractLearningKeyword(item.note)?.let { kw ->
+                                    onLearnCategoryRule(kw, nextCat)
+                                }
                             }
                         }
-                    }
-                    onCommitAll(committed)
-                },
-                modifier = Modifier.widthIn(min = 148.dp),
-            )
+                        onCommitAll(committed)
+                    },
+                    modifier = Modifier.widthIn(min = 148.dp),
+                )
+            }
         }
     }
 }

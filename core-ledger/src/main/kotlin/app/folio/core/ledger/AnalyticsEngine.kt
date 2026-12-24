@@ -643,12 +643,13 @@ object AnalyticsEngine {
         for (s in table.keys.indices) {
             val rawId = table.keys[s] ?: continue
             val m = table.minors[s]
-            if (m == 0L) continue
+            val c = table.counts[s]
+            if (m == 0L && c == 0) continue
             val acc = accounts[rawId]
             val parentId = acc?.parentId?.takeIf { it in accounts }
             val rootId = parentId ?: rawId
-            rolled.addWithCount(rootId, m, table.counts[s])
-            if (parentId != null && m > 0L) {
+            rolled.addWithCount(rootId, m, c)
+            if (parentId != null) {
                 childIdsByRoot.getOrPut(rootId) { LinkedHashSet() }.add(rawId)
             }
         }
@@ -867,16 +868,18 @@ class DailyLedgerIndex private constructor(
             val eCum = expCatCum!!; val eCnt = expCatCntCum!!
             for (c in 0 until eN) {
                 val m = eCum[eHi + c] - eCum[eLo + c]
-                if (m > 0L) {
-                    catExp.addWithCount(expCatIds[c], m, eCnt[eHi + c] - eCnt[eLo + c])
+                val cnt = eCnt[eHi + c] - eCnt[eLo + c]
+                if (m != 0L || cnt > 0) {
+                    catExp.addWithCount(expCatIds[c], m, cnt)
                 }
             }
             val iN = incCatIds.size; val iLo = dLo * iN; val iHi = dHi * iN
             val iCum = incCatCum!!; val iCnt = incCatCntCum!!
             for (c in 0 until iN) {
                 val m = iCum[iHi + c] - iCum[iLo + c]
-                if (m > 0L) {
-                    catInc.addWithCount(incCatIds[c], m, iCnt[iHi + c] - iCnt[iLo + c])
+                val cnt = iCnt[iHi + c] - iCnt[iLo + c]
+                if (m != 0L || cnt > 0) {
+                    catInc.addWithCount(incCatIds[c], m, cnt)
                 }
             }
             // Branch-and-bound top-10: skips days whose maximum single expense cannot beat current 10th

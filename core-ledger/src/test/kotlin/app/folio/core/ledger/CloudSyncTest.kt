@@ -1,32 +1,43 @@
 package app.folio.core.ledger
 
-import app.folio.core.ledger.sync.CloudProtocol
+import app.folio.core.ledger.sync.BoundedIo
 import app.folio.core.ledger.sync.CloudBackupProvider
+import app.folio.core.ledger.sync.CloudConnectionCheckResult
+import app.folio.core.ledger.sync.CloudProtocol
 import app.folio.core.ledger.sync.CloudSyncConfig
 import app.folio.core.ledger.sync.CloudSyncException
 import app.folio.core.ledger.sync.CloudSyncPaths
-import app.folio.core.ledger.sync.CloudConnectionCheckResult
+import app.folio.core.ledger.sync.PayloadTooLargeException
 import app.folio.core.ledger.sync.RemoteObjectMeta
 import app.folio.core.ledger.sync.S3BackupProvider
 import app.folio.core.ledger.sync.S3SigV4Signer
 import app.folio.core.ledger.sync.SnapshotZipCodec
 import app.folio.core.ledger.sync.WebDavBackupProvider
+import app.folio.core.ledger.transfer.XlsxStreamReader
+import app.folio.core.ledger.transfer.ZipBillExtractor
+import app.folio.core.ledger.transfer.ZipExtractResult
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class CloudSyncTest {
 
@@ -42,16 +53,20 @@ class CloudSyncTest {
     }
 
     @Test
-    fun secondLevelHistoryPathsDoNotOverwriteSameDayBackups() {
-        val morning = LocalDateTime.of(2026, 12, 23, 9, 30, 15)
-        val evening = LocalDateTime.of(2026, 12, 23, 21, 45, 59)
-        assertEquals("shili/history/20261223_093015.zip", CloudSyncPaths.historyPath("shili", morning, encrypted = false))
-        assertEquals("shili/history/20261223_214559.zip", CloudSyncPaths.historyPath("shili", evening, encrypted = false))
-        assertEquals("my/ledger/history/20261223_093015.enc", CloudSyncPaths.historyPath("/my/ledger/", morning, encrypted = true))
-        assertFalse(
-            CloudSyncPaths.historyPath("shili", morning, encrypted = false) ==
-                CloudSyncPaths.historyPath("shili", evening, encrypted = false),
-        )
+    fun secondLevelHistoryPathsDoNotOverwriteSameDayOrSameSecondBackups() {
+        val morning = LocalDateTime.of(2026, 12, 23, 9, 30, 15, 123_000_000)
+        val evening = LocalDateTime.of(2026, 12, 23, 21, 45, 59, 456_000_000)
+        val first = CloudSyncPaths.historyPath("shili", morning, encrypted = false)
+        val second = CloudSyncPaths.historyPath("shili", morning, encrypted = false)
+        val eveningPath = CloudSyncPaths.historyPath("shili", evening, encrypted = false)
+        val encPath = CloudSyncPaths.historyPath("/my/ledger/", morning, encrypted = true)
+
+        assertTrue(Regex("^shili/history/20261223_093015_123_[0-9a-f]{6}\\.zip$").matches(first))
+        assertTrue(Regex("^shili/history/20261223_093015_123_[0-9a-f]{6}\\.zip$").matches(second))
+        assertTrue(Regex("^shili/history/20261223_214559_456_[0-9a-f]{6}\\.zip$").matches(eveningPath))
+        assertTrue(Regex("^my/ledger/history/20261223_093015_123_[0-9a-f]{6}\\.enc$").matches(encPath))
+        assertNotEquals(first, second)
+        assertNotEquals(first, eveningPath)
         assertEquals(
             "shili/history/2026-12-23.zip",
             CloudSyncPaths.historyPath("shili", LocalDate.of(2026, 12, 23), encrypted = false),
@@ -89,9 +104,11 @@ class CloudSyncTest {
 
         val dateTime = LocalDateTime.of(2026, 12, 23, 9, 30, 15)
         val result = provider.uploadSnapshot("shili", dateTime, encrypted = false, payload = byteArrayOf(1, 2, 3))
-        assertEquals(listOf("shili/history/20261223_093015.zip", "shili/latest.zip"), uploaded)
+        assertEquals(2, uploaded.size)
+        assertTrue(Regex("^shili/history/20261223_093015_000_[0-9a-f]{6}\\.zip$").matches(uploaded[0]))
+        assertEquals("shili/latest.zip", uploaded[1])
         assertEquals("shili/latest.zip", result.latestPath)
-        assertEquals("shili/history/20261223_093015.zip", result.historyPath)
+        assertEquals(uploaded[0], result.historyPath)
 
         uploaded.clear()
         val legacy = provider.uploadSnapshot("shili", LocalDate.of(2026, 12, 23), encrypted = true, payload = byteArrayOf(4))
@@ -345,6 +362,219 @@ class CloudSyncTest {
             } catch (e: CloudSyncException) {
                 assertEquals(403, e.httpStatus)
                 assertTrue(e.userMessage.contains("Path-Style"))
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun s3HeadObjectReturnsNullOnlyOn404AndThrowsOnErrorsOrNetworkFailure() {
+        var headStatus = 404
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            if (ex.requestMethod == "HEAD") {
+                ex.sendResponseHeaders(headStatus, -1)
+            } else {
+                ex.sendResponseHeaders(405, -1)
+            }
+            ex.close()
+        }
+        server.start()
+        val endpoint = "http://127.0.0.1:${server.address.port}"
+        val provider = S3BackupProvider(
+            endpoint = endpoint,
+            bucket = "shili-bucket",
+            region = "ap-shanghai",
+            accessKeyId = "AKIDTEST",
+            secretAccessKey = "SECRETTEST",
+            pathStyle = true,
+        )
+        try {
+            assertNull(provider.headObject("shili/latest.zip"))
+
+            for (errCode in listOf(401, 403, 500, 503)) {
+                headStatus = errCode
+                try {
+                    provider.headObject("shili/latest.zip")
+                    fail("Expected CloudSyncException for HTTP $errCode")
+                } catch (e: CloudSyncException) {
+                    assertEquals(errCode, e.httpStatus)
+                }
+            }
+        } finally {
+            server.stop(0)
+        }
+
+        val closedPort = ServerSocket(0).use { it.localPort }
+        val unreachable = S3BackupProvider(
+            endpoint = "http://127.0.0.1:$closedPort",
+            bucket = "shili-bucket",
+            region = "ap-shanghai",
+            accessKeyId = "AKIDTEST",
+            secretAccessKey = "SECRETTEST",
+            pathStyle = true,
+            connectTimeoutMs = 1_500,
+            readTimeoutMs = 1_500,
+        )
+        try {
+            unreachable.headObject("shili/latest.zip")
+            fail("Expected network CloudSyncException")
+        } catch (e: CloudSyncException) {
+            assertNull(e.httpStatus)
+        }
+    }
+
+    @Test
+    fun webDavHeadObjectReturnsNullOn404FallsBackToPropfindOn405AndThrowsOnErrors() {
+        var headStatus = 405
+        var propfindStatus = 207
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/dav") { ex ->
+            when (ex.requestMethod) {
+                "HEAD" -> ex.sendResponseHeaders(headStatus, -1)
+                "PROPFIND" -> {
+                    if (propfindStatus == 207) {
+                        val body = """
+                            <?xml version="1.0" encoding="utf-8"?>
+                            <D:multistatus xmlns:D="DAV:">
+                              <D:response>
+                                <D:propstat>
+                                  <D:prop>
+                                    <D:getetag>"etag-dav-1"</D:getetag>
+                                    <D:getcontentlength>512</D:getcontentlength>
+                                    <D:getlastmodified>Wed, 23 Dec 2026 10:00:00 GMT</D:getlastmodified>
+                                  </D:prop>
+                                  <D:status>HTTP/1.1 200 OK</D:status>
+                                </D:propstat>
+                              </D:response>
+                            </D:multistatus>
+                        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                        ex.sendResponseHeaders(207, body.size.toLong())
+                        ex.responseBody.use { it.write(body) }
+                    } else {
+                        ex.sendResponseHeaders(propfindStatus, -1)
+                    }
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+            ex.close()
+        }
+        server.start()
+        try {
+            val provider = WebDavBackupProvider("http://127.0.0.1:${server.address.port}/dav", "alice", "pass")
+
+            val probed = provider.headObject("shili/latest.zip")
+            assertNotNull(probed)
+            assertEquals("\"etag-dav-1\"", probed!!.etag)
+            assertEquals(512L, probed.contentLength)
+            assertEquals("Wed, 23 Dec 2026 10:00:00 GMT", probed.lastModified)
+
+            propfindStatus = 404
+            assertNull(provider.headObject("shili/latest.zip"))
+
+            propfindStatus = 500
+            try {
+                provider.headObject("shili/latest.zip")
+                fail("Expected CloudSyncException on PROPFIND 500")
+            } catch (e: CloudSyncException) {
+                assertEquals(500, e.httpStatus)
+            }
+
+            headStatus = 404
+            assertNull(provider.headObject("shili/latest.zip"))
+
+            for (errCode in listOf(401, 403, 502)) {
+                headStatus = errCode
+                try {
+                    provider.headObject("shili/latest.zip")
+                    fail("Expected CloudSyncException on HEAD $errCode")
+                } catch (e: CloudSyncException) {
+                    assertEquals(errCode, e.httpStatus)
+                }
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun boundedIoAndCodecsAndDownloadsRejectOversizedPayloads() {
+        val sample = ByteArray(1024) { 'a'.code.toByte() }
+        assertArrayEquals(sample, BoundedIo.readBytesLimited(ByteArrayInputStream(sample), 1024L))
+        try {
+            BoundedIo.readBytesLimited(ByteArrayInputStream(sample), 512L)
+            fail("Expected PayloadTooLargeException")
+        } catch (_: PayloadTooLargeException) {
+        }
+
+        val zippedSnapshot = SnapshotZipCodec.packPlainZip(sample)
+        try {
+            SnapshotZipCodec.unpackToJsonBytes(zippedSnapshot, maxBytes = 256L)
+            fail("Expected PayloadTooLargeException from SnapshotZipCodec")
+        } catch (_: PayloadTooLargeException) {
+        }
+
+        val billZipBytes = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry("bill.csv"))
+                zos.write(sample)
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        val cdTooLarge = ZipBillExtractor.extractFirstBillFile(billZipBytes, password = null, maxEntryBytes = 256L)
+        assertTrue(cdTooLarge is ZipExtractResult.Failure)
+        val fallbackTooLarge = ZipBillExtractor.extractFallback(billZipBytes, maxEntryBytes = 256L)
+        assertTrue(fallbackTooLarge is ZipExtractResult.Failure)
+
+        val xlsxBytes = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+                zos.write("<worksheet><sheetData>${" ".repeat(600)}</sheetData></worksheet>".toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        try {
+            XlsxStreamReader.readFirstSheet(xlsxBytes, maxEntryBytes = 256L)
+            fail("Expected PayloadTooLargeException from XlsxStreamReader")
+        } catch (_: PayloadTooLargeException) {
+        }
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            ex.sendResponseHeaders(200, sample.size.toLong())
+            ex.responseBody.use { it.write(sample) }
+            ex.close()
+        }
+        server.start()
+        try {
+            val s3 = S3BackupProvider(
+                endpoint = "http://127.0.0.1:${server.address.port}",
+                bucket = "shili-bucket",
+                region = "ap-shanghai",
+                accessKeyId = "AK",
+                secretAccessKey = "SK",
+                pathStyle = true,
+                maxDownloadBytes = 256L,
+            )
+            try {
+                s3.downloadObject("shili/latest.zip")
+                fail("Expected S3 download limit error")
+            } catch (e: CloudSyncException) {
+                assertTrue(e.cause is PayloadTooLargeException)
+            }
+
+            val dav = WebDavBackupProvider(
+                baseUrl = "http://127.0.0.1:${server.address.port}/dav",
+                username = "u",
+                password = "p",
+                maxDownloadBytes = 256L,
+            )
+            try {
+                dav.downloadObject("shili/latest.zip")
+                fail("Expected WebDAV download limit error")
+            } catch (e: CloudSyncException) {
+                assertTrue(e.cause is PayloadTooLargeException)
             }
         } finally {
             server.stop(0)

@@ -4,10 +4,10 @@ import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.AnalyticsPeriodKind
 import app.folio.core.ledger.BudgetMonthSnapshot
+import app.folio.core.ledger.ClosedLoopEngine
 import app.folio.core.ledger.DailyLedgerIndex
 import app.folio.core.ledger.DraftTransaction
-import app.folio.core.ledger.LedgerEngine
-import app.folio.core.ledger.Money
+import app.folio.core.ledger.LinkedRefundState
 import app.folio.core.ledger.MonthlyRecurringSummary
 import app.folio.core.ledger.ai.AiAccountOption
 import app.folio.core.ledger.ai.AiActionType
@@ -27,26 +27,53 @@ import app.folio.core.ledger.ai.SummaryRecurringItem
 import app.folio.data.db.SeedData
 import app.folio.data.repo.AccountModel
 import app.folio.data.repo.TransactionItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.ZoneId
+
+data class AiDraftBuildItem(
+    val source: AiDraftItem,
+    val draft: DraftTransaction,
+)
+
+data class AiDraftRejection(
+    val index: Int,
+    val item: AiDraftItem,
+    val reason: String,
+)
+
+data class AiDraftBuildResult(
+    val validItems: List<AiDraftBuildItem>,
+    val rejections: List<AiDraftRejection>,
+) {
+    val drafts: List<DraftTransaction> get() = validItems.map { it.draft }
+    val totalMinor: Long get() = validItems.sumOf { it.source.amount.minor }
+    val hasRejections: Boolean get() = rejections.isNotEmpty()
+}
 
 class AiQuickEntryRepository(
     private val configStore: AiConfigStore,
     private val parser: AiBillParser = OpenAiCompatibleAiBillParser(),
 ) {
     val state: StateFlow<AiStoredState> = configStore.state
+    val isStorageAvailable: Boolean get() = configStore.isStorageAvailable
 
-    fun saveConfig(config: AiConfig) = configStore.saveConfig(config)
+    fun saveConfig(config: AiConfig): Result<Unit> = configStore.saveConfig(config)
 
     suspend fun testConnection(config: AiConfig): AiConnectionResult {
         configStore.setChecking(true)
-        val result = withContext(Dispatchers.IO) { parser.testConnection(config) }
-        configStore.recordCheckResult(result.ok, result.message)
-        return result
+        return try {
+            val result = withContext(Dispatchers.IO) { parser.testConnection(config) }
+            configStore.recordCheckResult(result.ok, result.message)
+            result
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            configStore.setChecking(false)
+        }
     }
 
     suspend fun parseLongText(
@@ -63,69 +90,41 @@ class AiQuickEntryRepository(
         }
     }
 
+    fun prepareDraftTransactions(
+        items: List<AiDraftItem>,
+        accounts: List<AccountModel>,
+        defaultAccountId: String,
+        today: LocalDate = LocalDate.now(),
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+        existingTransactions: List<TransactionItem> = emptyList(),
+        refundStates: Map<String, LinkedRefundState> = ClosedLoopEngine.computeRefundStates(existingTransactions),
+    ): AiDraftBuildResult = Companion.prepareDraftTransactions(
+        items = items,
+        accounts = accounts,
+        defaultAccountId = defaultAccountId,
+        today = today,
+        ledgerId = ledgerId,
+        existingTransactions = existingTransactions,
+        refundStates = refundStates,
+    )
+
     fun buildDraftTransactions(
         items: List<AiDraftItem>,
         accounts: List<AccountModel>,
         defaultAccountId: String,
         today: LocalDate = LocalDate.now(),
         ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
-    ): List<DraftTransaction> {
-        val fundingAccounts = accounts.filter {
-            (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
-                it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE
-        }
-        val expCats = accounts.filter { it.type == AccountType.EXPENSE }
-        val incCats = accounts.filter { it.type == AccountType.INCOME }
-        val fallbackExpCatId = expCats.firstOrNull { it.parentId == null && it.name.contains("其他") }?.id
-            ?: expCats.firstOrNull { it.parentId == null }?.id
-            ?: expCats.firstOrNull()?.id
-        val fallbackIncCatId = incCats.firstOrNull { it.parentId == null && it.name.contains("其他") }?.id
-            ?: incCats.firstOrNull { it.parentId == null }?.id
-            ?: incCats.firstOrNull()?.id
-        val fallbackAccId = fundingAccounts.firstOrNull { it.id == defaultAccountId }?.id
-            ?: fundingAccounts.firstOrNull()?.id
-            ?: defaultAccountId
-        val reimburseAccId = (accounts.firstOrNull { it.id == SeedData.ACC_REIMBURSE }
-            ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id
-        val feeCatId = (accounts.firstOrNull { it.id == SeedData.CAT_EXP_FEE } ?: expCats.lastOrNull())?.id
-        val zoneId = ZoneId.systemDefault()
-
-        return items.mapNotNull { item ->
-            if (!item.amount.isPositive) return@mapNotNull null
-            val ts = if (item.date == today) {
-                System.currentTimeMillis()
-            } else {
-                item.date.atTime(12, 0).atZone(zoneId).toInstant().toEpochMilli()
-            }
-            val accId = item.accountId?.takeIf { id -> fundingAccounts.any { it.id == id } } ?: fallbackAccId
-            val note = item.note.trim().ifBlank { item.categoryName ?: item.action.label }
-            when (item.action) {
-                AiActionType.EXPENSE -> LedgerEngine.expense(
-                    ledgerId, ts, accId,
-                    item.categoryId?.takeIf { id -> expCats.any { it.id == id } } ?: fallbackExpCatId ?: return@mapNotNull null,
-                    item.amount, note = note,
-                )
-                AiActionType.INCOME -> LedgerEngine.income(
-                    ledgerId, ts, accId,
-                    item.categoryId?.takeIf { id -> incCats.any { it.id == id } } ?: fallbackIncCatId ?: return@mapNotNull null,
-                    item.amount, note = note,
-                )
-                AiActionType.TRANSFER -> {
-                    val toId = item.toAccountId?.takeIf { id -> id != accId && fundingAccounts.any { it.id == id } }
-                        ?: fundingAccounts.firstOrNull { it.id != accId }?.id ?: return@mapNotNull null
-                    LedgerEngine.transfer(ledgerId, ts, accId, toId, item.amount, fee = Money.ZERO, feeExpenseAccountId = feeCatId, note = note)
-                }
-                AiActionType.REFUND -> LedgerEngine.refund(
-                    ledgerId, ts, accId,
-                    item.categoryId?.takeIf { id -> expCats.any { it.id == id } } ?: fallbackExpCatId ?: return@mapNotNull null,
-                    item.amount, linkedTxId = item.linkedTxId, note = note,
-                )
-                AiActionType.REIMBURSEMENT -> LedgerEngine.reimburseAdvance(
-                    ledgerId, ts, accId, reimburseAccId ?: return@mapNotNull null, item.amount, note = note,
-                )
-            }
-        }
-    }
+        existingTransactions: List<TransactionItem> = emptyList(),
+        refundStates: Map<String, LinkedRefundState> = ClosedLoopEngine.computeRefundStates(existingTransactions),
+    ): List<DraftTransaction> = Companion.buildDraftTransactions(
+        items = items,
+        accounts = accounts,
+        defaultAccountId = defaultAccountId,
+        today = today,
+        ledgerId = ledgerId,
+        existingTransactions = existingTransactions,
+        refundStates = refundStates,
+    )
 
     fun buildMarkdownReviewSummary(
         isYear: Boolean,
@@ -152,7 +151,7 @@ class AiQuickEntryRepository(
         }
         val recItems = if (!isYear) {
             (recurringSummary.paid.map {
-                SummaryRecurringItem(it.rule.name, it.rule.amount, it.dueDate.dayOfMonth, posted = true)
+                SummaryRecurringItem(it.rule.name, it.effectiveAmount, it.dueDate.dayOfMonth, posted = true)
             } + recurringSummary.pending.map {
                 SummaryRecurringItem(it.rule.name, it.rule.amount, it.dueDate.dayOfMonth, posted = false)
             }).sortedBy { it.dueDay }
@@ -254,6 +253,44 @@ class AiQuickEntryRepository(
             incomeCategories = incCats,
             accounts = funding,
             defaultAccountId = resolvedDefault,
+        )
+    }
+
+    companion object {
+        fun prepareDraftTransactions(
+            items: List<AiDraftItem>,
+            accounts: List<AccountModel>,
+            defaultAccountId: String,
+            today: LocalDate = LocalDate.now(),
+            ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+            existingTransactions: List<TransactionItem> = emptyList(),
+            refundStates: Map<String, LinkedRefundState> = ClosedLoopEngine.computeRefundStates(existingTransactions),
+        ): AiDraftBuildResult = AiDraftTransactionBuilder.prepareDraftTransactions(
+            items = items,
+            accounts = accounts,
+            defaultAccountId = defaultAccountId,
+            today = today,
+            ledgerId = ledgerId,
+            existingTransactions = existingTransactions,
+            refundStates = refundStates,
+        )
+
+        fun buildDraftTransactions(
+            items: List<AiDraftItem>,
+            accounts: List<AccountModel>,
+            defaultAccountId: String,
+            today: LocalDate = LocalDate.now(),
+            ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+            existingTransactions: List<TransactionItem> = emptyList(),
+            refundStates: Map<String, LinkedRefundState> = ClosedLoopEngine.computeRefundStates(existingTransactions),
+        ): List<DraftTransaction> = AiDraftTransactionBuilder.buildDraftTransactions(
+            items = items,
+            accounts = accounts,
+            defaultAccountId = defaultAccountId,
+            today = today,
+            ledgerId = ledgerId,
+            existingTransactions = existingTransactions,
+            refundStates = refundStates,
         )
     }
 }

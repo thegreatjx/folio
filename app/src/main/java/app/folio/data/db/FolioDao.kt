@@ -33,6 +33,9 @@ interface FolioDao {
     @Query("SELECT id FROM accounts WHERE ledger_id = :ledgerId AND deleted_at IS NULL")
     suspend fun getActiveAccountIds(ledgerId: String): List<String>
 
+    @Query("SELECT id FROM accounts WHERE ledger_id = :ledgerId AND deleted_at IS NULL AND id IN (:accountIds)")
+    suspend fun findAccountIdsInLedger(ledgerId: String, accountIds: List<String>): List<String>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAccountsIgnore(items: List<AccountEntity>)
 
@@ -44,7 +47,7 @@ interface FolioDao {
 
     @Query(
         """
-        SELECT a.*, COALESCE(SUM(CASE WHEN t.deleted_at IS NULL THEN p.amount_minor ELSE 0 END), 0) AS balance_minor
+        SELECT a.*, COALESCE(SUM(CASE WHEN t.deleted_at IS NULL AND t.ledger_id = a.ledger_id THEN p.amount_minor ELSE 0 END), 0) AS balance_minor
         FROM accounts a
         LEFT JOIN postings p ON p.account_id = a.id
         LEFT JOIN transactions t ON t.id = p.transaction_id
@@ -57,7 +60,7 @@ interface FolioDao {
 
     @Query(
         """
-        SELECT a.*, COALESCE(SUM(CASE WHEN t.deleted_at IS NULL THEN p.amount_minor ELSE 0 END), 0) AS balance_minor
+        SELECT a.*, COALESCE(SUM(CASE WHEN t.deleted_at IS NULL AND t.ledger_id = a.ledger_id THEN p.amount_minor ELSE 0 END), 0) AS balance_minor
         FROM accounts a
         LEFT JOIN postings p ON p.account_id = a.id
         LEFT JOIN transactions t ON t.id = p.transaction_id
@@ -78,8 +81,9 @@ interface FolioDao {
         """
         SELECT COALESCE(SUM(p.amount_minor), 0)
         FROM postings p
+        INNER JOIN accounts a ON a.id = p.account_id
         INNER JOIN transactions t ON t.id = p.transaction_id
-        WHERE p.account_id = :accountId AND t.deleted_at IS NULL
+        WHERE p.account_id = :accountId AND t.deleted_at IS NULL AND t.ledger_id = a.ledger_id
         """
     )
     suspend fun getAccountBalanceMinor(accountId: String): Long
@@ -150,21 +154,143 @@ interface FolioDao {
     @Query("SELECT id FROM transactions WHERE linked_tx_id = :originalTxId AND tx_kind = 'REFUND' AND deleted_at IS NULL")
     suspend fun findActiveRefundIdsForOriginal(originalTxId: String): List<String>
 
+    @Query("SELECT id FROM transactions WHERE linked_tx_id = :originalTxId AND tx_kind IN ('REFUND', 'REIMBURSE_SETTLE') AND deleted_at IS NULL")
+    suspend fun findActiveLinkedChildIds(originalTxId: String): List<String>
+
+    @Query("SELECT * FROM transactions WHERE id IN (:txIds)")
+    suspend fun getTransactionsByIds(txIds: List<String>): List<TransactionEntity>
+
+    @Query("SELECT id FROM transactions WHERE ledger_id = :ledgerId AND external_id = :externalId AND deleted_at IS NULL LIMIT 1")
+    suspend fun findActiveTxIdByExternalId(ledgerId: String, externalId: String): String?
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(p.amount_minor), 0)
+        FROM postings p
+        INNER JOIN accounts a ON a.id = p.account_id
+        WHERE p.transaction_id = :advanceTxId AND a.account_type = 'ASSET' AND p.amount_minor > 0
+        """
+    )
+    suspend fun getReimburseAdvanceAmountMinor(advanceTxId: String): Long
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(-p.amount_minor), 0)
+        FROM postings p
+        INNER JOIN transactions t ON t.id = p.transaction_id
+        INNER JOIN accounts a ON a.id = p.account_id
+        WHERE t.linked_tx_id = :advanceTxId
+          AND t.tx_kind = 'REIMBURSE_SETTLE'
+          AND t.deleted_at IS NULL
+          AND a.account_type = 'ASSET'
+          AND p.amount_minor < 0
+        """
+    )
+    suspend fun getActiveReimburseSettledMinor(advanceTxId: String): Long
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(p.amount_minor), 0)
+        FROM postings p
+        INNER JOIN accounts a ON a.id = p.account_id
+        WHERE p.transaction_id = :txId AND a.account_type = 'EXPENSE' AND p.amount_minor > 0
+        """
+    )
+    suspend fun getExpensePostingMinor(txId: String): Long
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(-p.amount_minor), 0)
+        FROM postings p
+        INNER JOIN transactions t ON t.id = p.transaction_id
+        INNER JOIN accounts a ON a.id = p.account_id
+        WHERE t.linked_tx_id = :originalTxId
+          AND t.tx_kind = 'REFUND'
+          AND t.deleted_at IS NULL
+          AND a.account_type = 'EXPENSE'
+          AND p.amount_minor < 0
+        """
+    )
+    suspend fun getActiveRefundedMinor(originalTxId: String): Long
+
     @Query("UPDATE transactions SET deleted_at = NULL, updated_hlc = :hlc WHERE id IN (:txIds)")
     suspend fun restoreTransactionsByIds(txIds: List<String>, hlc: String)
 
     @Transaction
+    suspend fun recomputeReimburseAdvanceStatus(advanceTxId: String, hlc: String) {
+        val advance = getTransactionEntityById(advanceTxId) ?: return
+        if (advance.txKind != "REIMBURSE_ADVANCE" || advance.deletedAt != null) return
+        val advMinor = getReimburseAdvanceAmountMinor(advanceTxId)
+        val clearedMinor = getActiveReimburseSettledMinor(advanceTxId)
+        val nextStatus = when {
+            advMinor > 0L && clearedMinor >= advMinor -> "SETTLED"
+            clearedMinor > 0L -> "PARTIAL"
+            else -> "PENDING"
+        }
+        updateReimburseStatus(advanceTxId, nextStatus, hlc)
+    }
+
+    @Transaction
     suspend fun softDeleteWithRefunds(originalTxId: String, deletedAt: Long, hlc: String): List<String> {
-        val refundIds = findActiveRefundIdsForOriginal(originalTxId)
+        val target = getTransactionEntityById(originalTxId)
+        val childIds = when (target?.txKind) {
+            "REIMBURSE_ADVANCE" -> findActiveLinkedChildIds(originalTxId)
+            else -> findActiveRefundIdsForOriginal(originalTxId)
+        }
         softDeleteTransaction(originalTxId, deletedAt, hlc)
-        for (id in refundIds) softDeleteTransaction(id, deletedAt, hlc)
-        return listOf(originalTxId) + refundIds
+        for (id in childIds) softDeleteTransaction(id, deletedAt, hlc)
+        if (target?.txKind == "REIMBURSE_SETTLE" && target.linkedTxId != null) {
+            recomputeReimburseAdvanceStatus(target.linkedTxId, hlc)
+        }
+        return listOf(originalTxId) + childIds
+    }
+
+    @Transaction
+    suspend fun softDeleteTransactionsBatch(txIds: List<String>, deletedAt: Long, hlc: String): List<String> {
+        if (txIds.isEmpty()) return emptyList()
+        val deleted = LinkedHashSet<String>()
+        val affectedAdvances = LinkedHashSet<String>()
+        for (txId in txIds) {
+            val target = getTransactionEntityById(txId)
+            val childIds = when (target?.txKind) {
+                "REIMBURSE_ADVANCE" -> findActiveLinkedChildIds(txId)
+                else -> findActiveRefundIdsForOriginal(txId)
+            }
+            softDeleteTransaction(txId, deletedAt, hlc)
+            deleted.add(txId)
+            for (cid in childIds) {
+                softDeleteTransaction(cid, deletedAt, hlc)
+                deleted.add(cid)
+            }
+            if (target?.txKind == "REIMBURSE_SETTLE" && target.linkedTxId != null) {
+                affectedAdvances.add(target.linkedTxId)
+            }
+        }
+        for (advId in affectedAdvances) {
+            recomputeReimburseAdvanceStatus(advId, hlc)
+        }
+        return deleted.toList()
     }
 
     @Transaction
     suspend fun restoreTransactionsBatch(txIds: List<String>, hlc: String) {
         if (txIds.isEmpty()) return
-        restoreTransactionsByIds(txIds, hlc)
+        val restored = ArrayList<TransactionEntity>(txIds.size)
+        for (chunk in txIds.distinct().chunked(500)) {
+            restoreTransactionsByIds(chunk, hlc)
+            restored.addAll(getTransactionsByIds(chunk))
+        }
+        val affectedAdvances = LinkedHashSet<String>()
+        for (tx in restored) {
+            if (tx.txKind == "REIMBURSE_SETTLE" && tx.linkedTxId != null) {
+                affectedAdvances.add(tx.linkedTxId)
+            } else if (tx.txKind == "REIMBURSE_ADVANCE") {
+                affectedAdvances.add(tx.id)
+            }
+        }
+        for (advId in affectedAdvances) {
+            recomputeReimburseAdvanceStatus(advId, hlc)
+        }
     }
 
     @Query("UPDATE transactions SET reimburse_status = :status, updated_hlc = :hlc WHERE id = :txId")
@@ -172,6 +298,9 @@ interface FolioDao {
 
     @Query("SELECT * FROM budgets WHERE ledger_id = :ledgerId AND deleted_at IS NULL")
     fun observeBudgets(ledgerId: String): Flow<List<BudgetEntity>>
+
+    @Query("SELECT * FROM budgets WHERE id = :id LIMIT 1")
+    suspend fun findBudgetById(id: String): BudgetEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBudget(budget: BudgetEntity)

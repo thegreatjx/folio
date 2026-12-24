@@ -1,6 +1,7 @@
 package app.folio.core.ledger
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -356,5 +357,215 @@ class SmartInputParserTest {
         val list = SmartInputParser.parse("12-23 奶茶 15 微信", accounts, categories, "acc-wechat", today)
         assertEquals(1, list.size)
         assertEquals(Money.ofYuan(15), list[0].amount)
+    }
+
+    @Test
+    fun `35 parses numeric dates with and without year and rejects invalid calendar dates`() {
+        val iso = parseOne("2026-05-01 午饭 25")
+        assertEquals(LocalDate.of(2026, 5, 1), iso.date)
+        assertEquals(Money.ofYuan(25), iso.amount)
+        assertEquals("午饭", iso.note)
+
+        val slashFull = parseOne("2025/02/28 午饭 25")
+        assertEquals(LocalDate.of(2025, 2, 28), slashFull.date)
+        assertEquals(Money.ofYuan(25), slashFull.amount)
+
+        val shortFull = parseOne("12-23 奶茶 15")
+        assertEquals(LocalDate.of(2026, 12, 23), shortFull.date)
+        assertEquals(Money.ofYuan(15), shortFull.amount)
+        assertEquals("奶茶", shortFull.note)
+
+        val shortSingleDay = parseOne("12-3 奶茶 15")
+        assertEquals(LocalDate.of(2026, 12, 3), shortSingleDay.date)
+        assertEquals(Money.ofYuan(15), shortSingleDay.amount)
+        assertEquals("奶茶", shortSingleDay.note)
+
+        val shortSlash = parseOne("12/3 奶茶 15")
+        assertEquals(LocalDate.of(2026, 12, 3), shortSlash.date)
+        assertEquals(Money.ofYuan(15), shortSlash.amount)
+
+        val crossYear = SmartInputParser.parse("12-28 跨年饭 120", accounts, categories, "acc-wechat", LocalDate.of(2026, 1, 5)).single()
+        assertEquals(LocalDate.of(2025, 12, 28), crossYear.date)
+        assertEquals(Money.ofYuan(120), crossYear.amount)
+
+        val invalidLeap = parseOne("2026-02-29 午饭 25")
+        assertEquals(today, invalidLeap.date)
+        assertEquals(Money.ofYuan(25), invalidLeap.amount)
+
+        val invalidShort = parseOne("04-31 奶茶 15")
+        assertEquals(today, invalidShort.date)
+        assertEquals(Money.ofYuan(15), invalidShort.amount)
+
+        val arithmeticSub = parseOne("买菜 10-2")
+        assertEquals(today, arithmeticSub.date)
+        assertEquals(Money.ofYuan(8), arithmeticSub.amount)
+
+        val arithmeticEq = parseOne("奶茶 12-3=9")
+        assertEquals(today, arithmeticEq.date)
+        assertEquals(Money.ofYuan(9), arithmeticEq.amount)
+    }
+
+    @Test
+    fun `36 avoids battery size misparsed as day while keeping explicit day header`() {
+        val battery = parseOne("买5号电池 10")
+        assertEquals(today, battery.date)
+        assertEquals(Money.ofYuan(10), battery.amount)
+        assertEquals("cat-daily", battery.categoryId)
+
+        val batteryNoAmount = parseOne("买5号电池")
+        assertEquals(today, batteryNoAmount.date)
+        assertNull(batteryNoAmount.amount)
+
+        val explicitDay = parseOne("5号 午饭 25")
+        assertEquals(LocalDate.of(2026, 12, 5), explicitDay.date)
+        assertEquals(Money.ofYuan(25), explicitDay.amount)
+        assertEquals("午饭", explicitDay.note)
+    }
+
+    @Test
+    fun `37 scans all month characters so yueka prefix does not block date`() {
+        val e = parseOne("月卡续费 12月31日 30")
+        assertEquals(LocalDate.of(2026, 12, 31), e.date)
+        assertEquals(Money.ofYuan(30), e.amount)
+        assertEquals("月卡续费", e.note)
+
+        val noAmt = parseOne("月卡续费 12月31日")
+        assertEquals(LocalDate.of(2026, 12, 31), noAmt.date)
+        assertNull(noAmt.amount)
+    }
+
+    @Test
+    fun `38 parses next weekday into next calendar week without falling into past`() {
+        // today = Wed 2026-12-23 -> next calendar week is Mon 2026-12-28 .. Sun 2027-01-03
+        val nextMon = parseOne("下周一 团建 200")
+        assertEquals(LocalDate.of(2026, 12, 28), nextMon.date)
+        assertTrue(nextMon.date.isAfter(today))
+        assertEquals("团建", nextMon.note)
+        assertEquals(Money.ofYuan(200), nextMon.amount)
+
+        val nextFri = parseOne("下星期五 房租 3000")
+        assertEquals(LocalDate.of(2027, 1, 1), nextFri.date)
+        assertTrue(nextFri.date.isAfter(today))
+        assertEquals("房租", nextFri.note)
+
+        val plainMon = parseOne("周一 咖啡 18")
+        assertEquals(LocalDate.of(2026, 12, 21), plainMon.date)
+    }
+
+    @Test
+    fun `39 ignores quantifier numbers and supports sub-yuan units and four decimals`() {
+        val cups = parseOne("买2杯咖啡 30")
+        assertEquals(Money.ofYuan(30), cups.amount)
+        assertEquals("cat-food", cups.categoryId)
+
+        val cupsNoAmt = parseOne("买2杯咖啡")
+        assertNull(cupsNoAmt.amount)
+
+        val quantifierCases = listOf(
+            "买3份外卖 60" to Money.ofYuan(60),
+            "买5个苹果 12" to Money.ofYuan(12),
+            "买2瓶水 6" to Money.ofYuan(6),
+            "买2张电影票 90" to Money.ofYuan(90),
+            "买3件衣服 299" to Money.ofYuan(299),
+            "买2盒牛奶 24" to Money.ofYuan(24),
+            "买1袋大米 45" to Money.ofYuan(45),
+            "洗车3次 100" to Money.ofYuan(100),
+            "住5天酒店 1200" to Money.ofYuan(1200),
+            "4人聚餐 400" to Money.ofYuan(400),
+            "买2斤草莓 38" to Money.ofYuan(38),
+            "买3支笔 15" to Money.ofYuan(15),
+            "停车30分钟 5" to Money.ofYuan(5),
+        )
+        for ((text, expected) in quantifierCases) {
+            assertEquals("Failed for '$text'", expected, parseOne(text).amount)
+        }
+
+        assertEquals(Money.parse("0.50"), parseOne("塑料袋 5毛").amount)
+        assertEquals(Money.parse("0.50"), parseOne("塑料袋 5角").amount)
+        assertEquals(Money.parse("0.05"), parseOne("利息 5分").amount)
+        assertEquals(Money.ofYuan(15000), parseOne("工资 1.5万").amount)
+        assertEquals(Money.ofYuan(2500), parseOne("兼职 2.5k").amount)
+
+        assertEquals(Money.parse("12.3456"), parseOne("基金收益 12.3456").amount)
+        assertEquals(Money.parse("0.0025"), parseOne("手续费 0.0025").amount)
+        assertEquals(Money.parse("1.2350"), parseOne("手续费 1.2345+0.0005").amount)
+    }
+
+    @Test
+    fun `40 distinguishes income transfer received-transfer and standalone AA`() {
+        assertEquals(ParsedEntryKind.INCOME, parseOne("收入 500").kind)
+        assertEquals(Money.ofYuan(500), parseOne("收入 500").amount)
+        assertEquals(ParsedEntryKind.INCOME, parseOne("收款 500").kind)
+        assertEquals(ParsedEntryKind.INCOME, parseOne("进账 500").kind)
+
+        val recvTransfer = parseOne("收到转账 100")
+        assertEquals(ParsedEntryKind.INCOME, recvTransfer.kind)
+        assertEquals(Money.ofYuan(100), recvTransfer.amount)
+
+        val zhuanLai = parseOne("转来 100")
+        assertEquals(ParsedEntryKind.INCOME, zhuanLai.kind)
+        assertEquals(Money.ofYuan(100), zhuanLai.amount)
+
+        val plainTransfer = parseOne("转账 100")
+        assertEquals(ParsedEntryKind.TRANSFER, plainTransfer.kind)
+        assertEquals(Money.ofYuan(100), plainTransfer.amount)
+        assertNull(plainTransfer.toAccountId)
+
+        val aarons = parseOne("aarons coffee 30")
+        assertEquals(ParsedEntryKind.EXPENSE, aarons.kind)
+        assertEquals(Money.ofYuan(30), aarons.amount)
+        assertFalse(aarons.suggestAa)
+
+        val standaloneAa = parseOne("AA 聚餐 200")
+        assertEquals(ParsedEntryKind.AA, standaloneAa.kind)
+        assertEquals(Money.ofYuan(200), standaloneAa.amount)
+
+        val trailingAa = parseOne("火锅 AA 200")
+        assertEquals(ParsedEntryKind.EXPENSE, trailingAa.kind)
+        assertTrue(trailingAa.suggestAa)
+    }
+
+    @Test
+    fun `41 resolves dual accounts for transfer and repayment and matches longer bank aliases first`() {
+        val richAccounts = accounts + listOf(
+            ParserAccountHint("acc-icbc-debit", "工商银行储蓄卡", "工商银行", "1111", false),
+            ParserAccountHint("acc-cmbc", "民生银行储蓄卡", "民生银行", "2222", false),
+            ParserAccountHint("acc-boc", "中国银行储蓄卡", "中国银行", "3333", false),
+            ParserAccountHint("acc-bocom", "交通银行储蓄卡", "交通银行", "4444", false),
+        )
+
+        val transfer = SmartInputParser.parse("从招行转到工行 1000", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals(ParsedEntryKind.TRANSFER, transfer.kind)
+        assertEquals(Money.ofYuan(1000), transfer.amount)
+        assertEquals("acc-cmb-debit", transfer.accountId)
+        assertEquals("acc-icbc-debit", transfer.toAccountId)
+
+        val repay = SmartInputParser.parse("用支付宝还招行信用卡 3000", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals(ParsedEntryKind.REPAYMENT, repay.kind)
+        assertEquals(Money.ofYuan(3000), repay.amount)
+        assertEquals("acc-alipay", repay.accountId)
+        assertEquals("acc-cmb-credit", repay.toAccountId)
+
+        val repayReversed = SmartInputParser.parse("招行信用卡还款 用支付宝 3000", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals(ParsedEntryKind.REPAYMENT, repayReversed.kind)
+        assertEquals("acc-alipay", repayReversed.accountId)
+        assertEquals("acc-cmb-credit", repayReversed.toAccountId)
+
+        val destOnlyTransfer = SmartInputParser.parse("转到工行 500", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals(ParsedEntryKind.TRANSFER, destOnlyTransfer.kind)
+        assertEquals("acc-wechat", destOnlyTransfer.accountId)
+        assertEquals("acc-icbc-debit", destOnlyTransfer.toAccountId)
+
+        val cmbc = SmartInputParser.parse("cmbc 咖啡 20", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals("acc-cmbc", cmbc.accountId)
+
+        val cmb = SmartInputParser.parse("cmb 咖啡 20", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals("acc-cmb-debit", cmb.accountId)
+
+        val bocom = SmartInputParser.parse("bocom 咖啡 20", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals("acc-bocom", bocom.accountId)
+
+        val boc = SmartInputParser.parse("boc 咖啡 20", richAccounts, categories, "acc-wechat", today).single()
+        assertEquals("acc-boc", boc.accountId)
     }
 }

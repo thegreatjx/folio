@@ -7,25 +7,11 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,39 +19,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.folio.core.ledger.ai.AiParseResult
-import app.folio.feature.transfer.ui.BillImportOverlayState
 import app.folio.ui.FolioUiState
 import app.folio.ui.FolioViewModel
 import app.folio.ui.accounts.AccountsScreen
-import app.folio.ui.accounts.ArchivedAccountsSheet
 import app.folio.ui.analytics.AnalyticsScreen
 import app.folio.ui.components.FloatingNavDock
 import app.folio.ui.components.NavTabSpec
 import app.folio.ui.home.HomeScreen
 import app.folio.ui.icons.FolioIcons
-import app.folio.ui.settings.LedgerManagerSheet
 import app.folio.ui.settings.ProfileScreen
 import app.folio.ui.settings.ProfileSubPage
-import app.folio.ui.settings.ProfileSubPageOverlay
-import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTheme
 import app.folio.ui.theme.LocalFolioColors
 import app.folio.ui.theme.resolveIsDarkTheme
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -128,12 +104,10 @@ private fun FolioRootScaffold(
     var budgetHubInitialTab by remember { mutableStateOf<Int?>(null) }
     var showCloudSync by remember { mutableStateOf(false) }
     var showAddAccount by remember { mutableStateOf(false) }
-    var importOverlay by remember { mutableStateOf<BillImportOverlayState?>(null) }
     var aiDraftResult by remember { mutableStateOf<AiParseResult?>(null) }
     val cloudSyncState by vm.cloudSyncState.collectAsStateWithLifecycle()
     val aiState by vm.aiState.collectAsStateWithLifecycle()
-    var pendingImportFile by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
-    val scope = rememberCoroutineScope()
+    val importSession = rememberBillImportSessionController(vm)
 
     val onSelectTab = remember {
         { idx: Int ->
@@ -148,7 +122,7 @@ private fun FolioRootScaffold(
     BackHandler(enabled = currentTab != 0) { onSelectTab(0) }
 
     val hasLightCanvasOverlay = editorArgs != null || showCloudSync || showAddAccount ||
-        importOverlay != null || budgetHubInitialTab != null || aiDraftResult != null ||
+        importSession.overlay != null || budgetHubInitialTab != null || aiDraftResult != null ||
         showLedgerManager || activeProfileSubPage != null
     var headerCollapsedByTab by remember { mutableStateOf(mapOf(0 to false, 1 to false, 2 to false, 3 to false)) }
     val activeHeaderCollapsed = headerCollapsedByTab[currentTab] == true
@@ -168,12 +142,12 @@ private fun FolioRootScaffold(
         }
     }
 
-    val runBillParse: (String, ByteArray, String?) -> Unit = { name, bytes, pwd ->
-        pendingImportFile = name to bytes
-        importOverlay = BillImportOverlayState.Loading("正在解析「$name」…")
-        scope.launch {
-            val res = withContext(Dispatchers.IO) { vm.inspectImportFile(name, bytes, pwd) }
-            importOverlay = BillImportOverlayState.Result(res)
+    var previousLedgerId by remember { mutableStateOf(state.activeLedgerId) }
+    LaunchedEffect(state.activeLedgerId) {
+        if (previousLedgerId != state.activeLedgerId) {
+            previousLedgerId = state.activeLedgerId
+            vm.resetLedgerFilter()
+            importSession.dismiss()
         }
     }
 
@@ -242,6 +216,7 @@ private fun FolioRootScaffold(
                     onUpdateTx = { d, t, done -> vm.updateTransaction(d, t, done) },
                     onRefundTx = vm::createRefund,
                     onSettleReimburse = vm::settleReimbursement,
+                    onSettleReimbursePartial = vm::settleReimbursementPartial,
                     onBuildSummary = vm::buildMarkdownReviewSummary,
                     onShowNotice = vm::showNotice,
                     onCreateTag = vm::createTag,
@@ -300,14 +275,6 @@ private fun FolioRootScaffold(
                 onFabClick = openQuickAdd,
                 modifier = Modifier.align(Alignment.BottomCenter).zIndex(10f),
             )
-            FolioToastHost(
-                vm = vm,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .zIndex(11f)
-                    .navigationBarsPadding()
-                    .padding(bottom = 96.dp, start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal),
-            )
         }
 
         FolioOverlayHost(
@@ -315,15 +282,11 @@ private fun FolioRootScaffold(
             state = state,
             cloudSyncState = cloudSyncState,
             aiState = aiState,
-            scope = scope,
             showCloudSync = showCloudSync,
             onDismissCloudSync = { showCloudSync = false },
             showAddAccount = showAddAccount,
             onDismissAddAccount = { showAddAccount = false },
-            importOverlay = importOverlay,
-            pendingImportFile = pendingImportFile,
-            onUpdateImportOverlay = { ov, file -> importOverlay = ov; pendingImportFile = file },
-            onRunBillParse = runBillParse,
+            importSession = importSession,
             budgetHubInitialTab = budgetHubInitialTab,
             onDismissBudgetHub = { budgetHubInitialTab = null },
             editorArgs = editorArgs,
@@ -332,112 +295,28 @@ private fun FolioRootScaffold(
             onSetAiDraftResult = { aiDraftResult = it },
             onDismissAllAfterAiCommit = { aiDraftResult = null; editorArgs = null },
         )
-        AnimatedVisibility(
-            visible = activeProfileSubPage != null,
-            enter = slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(150)),
-            exit = slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(120)),
-            modifier = Modifier.zIndex(20f),
-        ) {
-            activeProfileSubPage?.let { page ->
-                ProfileSubPageOverlay(
-                    page = page,
-                    currentTheme = state.prefs.themeMode,
-                    aiState = aiState,
-                    onDismiss = { activeProfileSubPage = null },
-                    onThemeChange = vm::setThemeMode,
-                    onSaveAiConfig = vm::saveAiConfig,
-                    onTestAiConnection = vm::testAiConnection,
-                    onExportPlainCsv = vm::exportPlainCsv,
-                    onExportPlainJson = vm::exportPlainJson,
-                    onStartBillImport = { name, bytes ->
-                        activeProfileSubPage = null
-                        runBillParse(name, bytes, null)
-                    },
-                    onExportEncrypted = vm::exportEncryptedBackup,
-                    onPreviewPlainJson = vm::previewPlainJsonBackup,
-                    onPreviewEncrypted = vm::previewEncryptedBackup,
-                    onApplyBackupSnapshot = vm::applyBackupSnapshot,
-                )
-            }
-        }
-
-        if (showArchivedAccounts) {
-            ArchivedAccountsSheet(
-                archivedAccounts = state.archivedAccounts,
-                masked = state.prefs.hideAmounts,
-                onDismiss = { showArchivedAccounts = false },
-                onUnarchive = { vm.unarchiveAccount(it.id, it.displayName) },
-            )
-        }
-
-        if (showLedgerManager) {
-            LedgerManagerSheet(
-                ledgers = state.ledgers,
-                activeLedgerId = state.activeLedgerId,
-                onDismiss = { showLedgerManager = false },
-                onSelectLedger = vm::switchLedger,
-                onCreateLedger = vm::createLedger,
-                onRenameLedger = vm::renameLedger,
-                onDeleteLedger = vm::deleteLedger,
-            )
-        }
-    }
-}
-
-@Composable
-private fun FolioToastHost(vm: FolioViewModel, modifier: Modifier = Modifier) {
-    val colors = LocalFolioColors.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    val toastEvent by vm.toastEvent.collectAsStateWithLifecycle()
-
-    LaunchedEffect(toastEvent) {
-        val event = toastEvent ?: return@LaunchedEffect
-        val hasUndo = event.undoTxIds.isNotEmpty()
-        val action = if (hasUndo) "撤销" else null
-        val duration = if (hasUndo) SnackbarDuration.Long else SnackbarDuration.Short
-        val res = snackbarHostState.showSnackbar(event.message, action, duration = duration)
-        if (res == SnackbarResult.ActionPerformed) vm.undoEvent(event)
-        vm.clearToast()
-    }
-
-    SnackbarHost(hostState = snackbarHostState, modifier = modifier) { data ->
-        Snackbar(
-            snackbarData = data,
-            containerColor = colors.inkPrimary,
-            contentColor = colors.canvas,
-            actionColor = colors.accent,
-            shape = RoundedCornerShape(FolioRadii.control),
+        FolioSecondaryOverlayHost(
+            vm = vm,
+            state = state,
+            aiState = aiState,
+            activeProfileSubPage = activeProfileSubPage,
+            onDismissProfileSubPage = { activeProfileSubPage = null },
+            onStartBillImport = { name, bytes ->
+                activeProfileSubPage = null
+                importSession.startParse(name, bytes, null)
+            },
+            showArchivedAccounts = showArchivedAccounts,
+            onDismissArchivedAccounts = { showArchivedAccounts = false },
+            showLedgerManager = showLedgerManager,
+            onDismissLedgerManager = { showLedgerManager = false },
+        )
+        FolioToastHost(
+            vm = vm,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(30f)
+                .navigationBarsPadding()
+                .padding(bottom = 96.dp, start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal),
         )
     }
-}
-
-@Composable
-private fun <T> rememberActiveValue(active: Boolean, latest: T): T {
-    var cached by remember { mutableStateOf(latest) }
-    if (active) cached = latest
-    return cached
-}
-
-@Composable
-private fun KeepAliveTabLayer(
-    isCurrent: Boolean,
-    isUnderlay: Boolean,
-    content: @Composable () -> Unit,
-) {
-    val isRendered = isCurrent || isUnderlay
-    val fadeAlpha by animateFloatAsState(
-        targetValue = if (isCurrent) 1f else 0f,
-        animationSpec = if (isCurrent) tween(110, easing = FastOutSlowInEasing) else tween(0),
-        label = "tab_fade",
-    )
-    val layerAlpha = if (isUnderlay) 1f else fadeAlpha
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(if (isCurrent) 2f else if (isUnderlay) 1f else 0f)
-            .graphicsLayer {
-                alpha = layerAlpha
-                translationX = if (isRendered) 0f else 1_000_000f
-            },
-    ) { content() }
 }

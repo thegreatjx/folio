@@ -83,6 +83,7 @@ private data class ReportBundle(
 
 private data class PrefsAndQuickEntry(
     val prefs: UserPrefs,
+    val ledgerId: String,
     val rules: List<ParserCategoryRule>,
     val templates: List<QuickTemplateModel>,
 )
@@ -175,14 +176,16 @@ internal fun buildFolioStatePipeline(
 
     val monthAndFilterFlow = combine(monthlyFlow, filterFlow) { m, f -> m to f }
 
-    val quickEntryFlow = combine(
-        quickEntryRepo.observeCategoryRules(),
-        quickEntryRepo.observeTemplates(),
-    ) { rules, templates -> rules to templates }
+    val quickEntryFlow = activeLedgerFlow.flatMapLatest { (_, ledgerId) ->
+        combine(
+            quickEntryRepo.observeCategoryRules(ledgerId),
+            quickEntryRepo.observeTemplates(ledgerId),
+        ) { rules, templates -> Triple(ledgerId, rules, templates) }
+    }
 
     val prefsAndQuickEntryFlow = combine(
         preferences.prefs, quickEntryFlow,
-    ) { prefs, (rules, templates) -> PrefsAndQuickEntry(prefs, rules, templates) }
+    ) { prefs, (ledgerId, rules, templates) -> PrefsAndQuickEntry(prefs, ledgerId, rules, templates) }
 
     val uiStateFlow = combine(
         baseDataFlow, monthAndFilterFlow, prefsAndQuickEntryFlow,
@@ -208,12 +211,13 @@ internal fun buildFolioStatePipeline(
             runningTotals = f.totals,
             prefs = ui.prefs,
             categoryRules = run {
-                val userKws = ui.rules.mapTo(HashSet()) { it.keyword.trim().lowercase() }
-                ui.rules + SeedData.presetSubcategoryRules(base.activeLedgerId).filter {
+                val activeUserRules = if (ui.ledgerId == base.activeLedgerId) ui.rules else emptyList()
+                val userKws = activeUserRules.mapTo(HashSet()) { it.keyword.trim().lowercase() }
+                activeUserRules + SeedData.presetSubcategoryRules(base.activeLedgerId).filter {
                     it.keyword.trim().lowercase() !in userKws
                 }
             },
-            quickTemplates = ui.templates,
+            quickTemplates = if (ui.ledgerId == base.activeLedgerId) ui.templates else emptyList(),
             searchQuery = f.filter.query,
         )
     }

@@ -16,7 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +39,7 @@ import app.folio.core.ledger.ParserAccountHint
 import app.folio.core.ledger.ParserCategoryHint
 import app.folio.data.db.SeedData
 import app.folio.data.repo.AccountModel
+import app.folio.data.repo.SystemAccountResolver
 import app.folio.ui.components.CategoryBadge
 import app.folio.ui.components.FilterPill
 import app.folio.ui.components.FolioHaptic
@@ -58,6 +62,7 @@ internal enum class SpecialAction(val label: String, val iconKey: String, val en
 
 @Immutable
 internal class EditorCatalog(
+    val ledgerId: String,
     val fundingAccounts: List<AccountModel>,
     val assetAccounts: List<AccountModel>,
     val liabilityAccounts: List<AccountModel>,
@@ -73,7 +78,10 @@ internal class EditorCatalog(
     val parserCategoryHints: List<ParserCategoryHint>,
 )
 
-internal fun buildEditorCatalog(accounts: List<AccountModel>): EditorCatalog {
+internal fun buildEditorCatalog(
+    accounts: List<AccountModel>,
+    ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+): EditorCatalog {
     val funding = accounts.filter {
         (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
             it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE
@@ -88,6 +96,7 @@ internal fun buildEditorCatalog(accounts: List<AccountModel>): EditorCatalog {
     val expSubs = subCats.filter { it.type == AccountType.EXPENSE }
     val incSubs = subCats.filter { it.type == AccountType.INCOME }
     return EditorCatalog(
+        ledgerId = ledgerId,
         fundingAccounts = funding,
         assetAccounts = assets,
         liabilityAccounts = liabilities,
@@ -95,10 +104,10 @@ internal fun buildEditorCatalog(accounts: List<AccountModel>): EditorCatalog {
         incomeCategories = incCats,
         subcategoriesByParent = subCats.groupBy { it.parentId.orEmpty() },
         accountMap = accounts.associateBy { it.id },
-        reimburseAccId = (accounts.firstOrNull { it.id == SeedData.ACC_REIMBURSE } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
-        lendAccId = (accounts.firstOrNull { it.id == SeedData.ACC_LEND } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
-        borrowAccId = (accounts.firstOrNull { it.id == SeedData.ACC_BORROW } ?: accounts.firstOrNull { it.subType == AccountSubType.PAYABLE })?.id,
-        feeCatId = (accounts.firstOrNull { it.id == SeedData.CAT_EXP_FEE } ?: expCats.lastOrNull())?.id,
+        reimburseAccId = SystemAccountResolver.resolveReimburseAccountId(accounts, ledgerId),
+        lendAccId = SystemAccountResolver.resolveLendAccountId(accounts, ledgerId),
+        borrowAccId = SystemAccountResolver.resolveBorrowAccountId(accounts, ledgerId),
+        feeCatId = SystemAccountResolver.resolveFeeCategoryId(accounts, ledgerId),
         parserAccountHints = funding.map { ParserAccountHint(it.id, it.name, it.bankName, it.cardLast4, it.type == AccountType.LIABILITY) },
         parserCategoryHints = expCats.map { ParserCategoryHint(it.id, it.name, false) } +
             incCats.map { ParserCategoryHint(it.id, it.name, true) } +
@@ -224,6 +233,7 @@ internal fun EditorTransferPanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EditorSpecialPanel(
     specialAction: SpecialAction,
@@ -239,7 +249,15 @@ internal fun EditorSpecialPanel(
     onTargetChange: (String) -> Unit,
     onFillRepayment: (Money) -> Unit,
     onAaPeopleChange: (Int) -> Unit,
+    expenseCategories: List<AccountModel> = emptyList(),
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
+    selectedExpenseCatId: String = "",
+    onExpenseCatChange: (String) -> Unit = {},
 ) {
+    val initialAaParentId = selectedExpenseCatId.takeIf { id -> expenseCategories.any { it.id == id } }
+        ?: subcategoriesByParent.entries.firstOrNull { (_, subs) -> subs.any { it.id == selectedExpenseCatId } }?.key
+        ?: expenseCategories.firstOrNull()?.id.orEmpty()
+    var activeAaParentId by remember(selectedExpenseCatId, expenseCategories) { mutableStateOf(initialAaParentId) }
     val colors = LocalFolioColors.current
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
@@ -252,10 +270,13 @@ internal fun EditorSpecialPanel(
         }
         when (specialAction) {
             SpecialAction.REPAYMENT -> {
-                val dest = liabilityAccounts.firstOrNull { it.id == targetAccountId } ?: liabilityAccounts.firstOrNull()
+                val dest = liabilityAccounts.firstOrNull { it.id == targetAccountId }
                 val owed = dest?.owedAmount ?: Money.ZERO
                 AccountPickerRow("付款卡", assetAccounts, primaryAccountId, onPrimaryChange)
-                AccountPickerRow("还入", liabilityAccounts.ifEmpty { fundingAccounts }, targetAccountId, onTargetChange)
+                AccountPickerRow("还入", liabilityAccounts, targetAccountId, onTargetChange)
+                if (liabilityAccounts.isEmpty()) {
+                    Text("暂无信用卡或负债账户，请先在资产页添加后再还款。", style = MaterialTheme.typography.labelSmall, color = colors.danger)
+                }
                 if (owed.isPositive) FilterPill("一键填入本期应还 ${owed.format()}", true, { onFillRepayment(owed) })
             }
             SpecialAction.REIMBURSE -> {
@@ -269,6 +290,27 @@ internal fun EditorSpecialPanel(
             SpecialAction.BORROW -> AccountPickerRow("入账账户", assetAccounts, primaryAccountId, onPrimaryChange)
             SpecialAction.AA -> {
                 AccountPickerRow("付款账户", fundingAccounts, primaryAccountId, onPrimaryChange)
+                Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                    Text("支出分类", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        expenseCategories.forEach { cat ->
+                            FilterPill(cat.name, activeAaParentId == cat.id, {
+                                activeAaParentId = cat.id
+                                onExpenseCatChange(cat.id)
+                            })
+                        }
+                    }
+                    val activeParent = expenseCategories.firstOrNull { it.id == activeAaParentId }
+                    val activeSubs = activeParent?.let { subcategoriesByParent[it.id] }.orEmpty()
+                    if (activeParent != null && activeSubs.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterPill("全部${activeParent.name}", selectedExpenseCatId == activeParent.id, { onExpenseCatChange(activeParent.id) })
+                            activeSubs.forEach { sub ->
+                                FilterPill(sub.name, selectedExpenseCatId == sub.id, { onExpenseCatChange(sub.id) })
+                            }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     val expr = exprProvider()
                     val evaluated = remember(expr) { app.folio.core.ledger.CalculatorEvaluator.evaluate(expr) }
@@ -306,24 +348,62 @@ internal fun EditorCatalog.buildEditorDraft(
     catId: String?,
     selectedExpenseCatId: String,
     selectedIncomeCatId: String,
-    fallbackTargetAccountId: String,
     entryNote: String,
     entryDiscount: Money = Money.ZERO,
     fee: Money = Money.ZERO,
     aaPeople: Int = 2,
-): DraftTransaction = when (kind) {
-    ParsedEntryKind.EXPENSE -> LedgerEngine.expense(SeedData.DEFAULT_LEDGER_ID, ts, accId, catId ?: selectedExpenseCatId, amount, discount = entryDiscount, note = entryNote)
-    ParsedEntryKind.INCOME -> LedgerEngine.income(SeedData.DEFAULT_LEDGER_ID, ts, accId, catId ?: selectedIncomeCatId, amount, note = entryNote)
-    ParsedEntryKind.TRANSFER -> LedgerEngine.transfer(SeedData.DEFAULT_LEDGER_ID, ts, accId, toAccId ?: fundingAccounts.firstOrNull { it.id != accId }?.id ?: accId, amount, fee, feeCatId, true, note = entryNote)
-    ParsedEntryKind.REPAYMENT -> LedgerEngine.creditRepayment(SeedData.DEFAULT_LEDGER_ID, ts, assetAccounts.firstOrNull { it.id == accId }?.id ?: assetAccounts.firstOrNull()?.id ?: accId, toAccId ?: liabilityAccounts.firstOrNull()?.id ?: fallbackTargetAccountId, amount, note = entryNote)
-    ParsedEntryKind.REFUND -> LedgerEngine.refund(SeedData.DEFAULT_LEDGER_ID, ts, accId, catId ?: selectedExpenseCatId, amount, note = entryNote.ifBlank { "消费退款" })
-    ParsedEntryKind.REIMBURSE -> LedgerEngine.reimburseAdvance(SeedData.DEFAULT_LEDGER_ID, ts, accId, reimburseAccId ?: error("缺少待报销账户"), amount, note = entryNote)
-    ParsedEntryKind.LEND -> LedgerEngine.debtLend(SeedData.DEFAULT_LEDGER_ID, ts, accId, lendAccId ?: error("缺少借出应收账户"), amount, entryNote.ifBlank { null }, entryNote)
-    ParsedEntryKind.BORROW -> LedgerEngine.debtBorrow(SeedData.DEFAULT_LEDGER_ID, ts, accId, borrowAccId ?: error("缺少借入应付账户"), amount, entryNote.ifBlank { null }, entryNote)
-    ParsedEntryKind.AA -> {
-        val rec = lendAccId ?: error("缺少应收账户")
-        val cnt = aaPeople.coerceAtLeast(2)
-        val myShare = Money(amount.minor / cnt)
-        LedgerEngine.aaSplit(SeedData.DEFAULT_LEDGER_ID, ts, accId, catId ?: selectedExpenseCatId, amount, myShare, listOf(rec to (amount - myShare)), note = entryNote.ifBlank { "${cnt}人AA分摊" })
+): DraftTransaction {
+    fun checkFunding(id: String, label: String) {
+        if (fundingAccounts.none { it.id == id }) throw IllegalArgumentException("${label}无效或不存在，请重新选择账户")
+    }
+    fun expCategory(): String = (catId ?: selectedExpenseCatId).takeIf { id -> id.isNotBlank() && accountMap[id]?.type == AccountType.EXPENSE }
+        ?: throw IllegalArgumentException("请选择有效的支出分类")
+    val target = toAccId?.takeIf { it.isNotBlank() }
+    return when (kind) {
+        ParsedEntryKind.EXPENSE -> {
+            checkFunding(accId, "付款账户")
+            LedgerEngine.expense(ledgerId, ts, accId, expCategory(), amount, discount = entryDiscount, note = entryNote)
+        }
+        ParsedEntryKind.INCOME -> {
+            checkFunding(accId, "入账账户")
+            val incCat = (catId ?: selectedIncomeCatId).takeIf { id -> id.isNotBlank() && accountMap[id]?.type == AccountType.INCOME }
+                ?: throw IllegalArgumentException("请选择有效的收入分类")
+            LedgerEngine.income(ledgerId, ts, accId, incCat, amount, note = entryNote)
+        }
+        ParsedEntryKind.TRANSFER -> {
+            checkFunding(accId, "转出账户")
+            val dest = target?.takeIf { id -> id != accId && fundingAccounts.any { it.id == id } }
+                ?: throw IllegalArgumentException("请选择转入账户（需与转出账户不同）")
+            LedgerEngine.transfer(ledgerId, ts, accId, dest, amount, fee, feeCatId, true, note = entryNote)
+        }
+        ParsedEntryKind.REPAYMENT -> {
+            if (assetAccounts.none { it.id == accId }) throw IllegalArgumentException("还款付款来源无效，请选择资产账户付款卡")
+            val dest = target?.takeIf { id -> liabilityAccounts.any { it.id == id } }
+                ?: throw IllegalArgumentException("请选择要还款的信用卡或负债账户")
+            LedgerEngine.creditRepayment(ledgerId, ts, accId, dest, amount, note = entryNote)
+        }
+        ParsedEntryKind.REFUND -> {
+            checkFunding(accId, "退款入账账户")
+            LedgerEngine.refund(ledgerId, ts, accId, expCategory(), amount, note = entryNote.ifBlank { "消费退款" })
+        }
+        ParsedEntryKind.REIMBURSE -> {
+            checkFunding(accId, "垫付账户")
+            LedgerEngine.reimburseAdvance(ledgerId, ts, accId, reimburseAccId ?: error("缺少待报销账户"), amount, note = entryNote)
+        }
+        ParsedEntryKind.LEND -> {
+            checkFunding(accId, "借出账户")
+            LedgerEngine.debtLend(ledgerId, ts, accId, lendAccId ?: error("缺少借出应收账户"), amount, entryNote.ifBlank { null }, entryNote)
+        }
+        ParsedEntryKind.BORROW -> {
+            checkFunding(accId, "入账账户")
+            LedgerEngine.debtBorrow(ledgerId, ts, accId, borrowAccId ?: error("缺少借入应付账户"), amount, entryNote.ifBlank { null }, entryNote)
+        }
+        ParsedEntryKind.AA -> {
+            checkFunding(accId, "付款账户")
+            val rec = lendAccId ?: error("缺少应收账户")
+            val cnt = aaPeople.coerceAtLeast(2)
+            val myShare = Money(amount.minor / cnt)
+            LedgerEngine.aaSplit(ledgerId, ts, accId, expCategory(), amount, myShare, listOf(rec to (amount - myShare)), note = entryNote.ifBlank { "${cnt}人AA分摊" })
+        }
     }
 }

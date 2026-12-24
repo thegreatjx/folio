@@ -17,6 +17,7 @@ import app.folio.data.db.FolioDatabase
 import app.folio.data.db.RecurringRuleEntity
 import app.folio.data.db.SeedData
 import app.folio.data.repo.FolioRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
@@ -37,6 +38,21 @@ data class SaveRecurringRuleInput(
     val note: String? = null,
 )
 
+data class AutoPostRecurringFailure(
+    val ledgerId: String,
+    val ruleId: String? = null,
+    val ruleName: String? = null,
+    val reason: String,
+)
+
+data class AutoPostRecurringResult(
+    val postedCount: Int,
+    val postedTxIds: List<String> = emptyList(),
+    val failures: List<AutoPostRecurringFailure> = emptyList(),
+) {
+    val hasFailures: Boolean get() = failures.isNotEmpty()
+}
+
 class BudgetRecurringRepository(
     private val db: FolioDatabase,
     private val folioRepo: FolioRepository,
@@ -46,7 +62,16 @@ class BudgetRecurringRepository(
 
     fun observeBudgetSpecs(ledgerId: String = SeedData.DEFAULT_LEDGER_ID): Flow<List<BudgetRuleSpec>> =
         folioDao.observeBudgets(ledgerId).map { rows ->
-            rows.map { BudgetRuleSpec(it.id, it.accountId, it.yearMonth, Money(it.limitMinor), it.rolloverEnabled) }
+            rows.map {
+                BudgetRuleSpec(
+                    id = it.id,
+                    accountId = it.accountId,
+                    yearMonth = it.yearMonth,
+                    limit = Money(it.limitMinor),
+                    rolloverEnabled = it.rolloverEnabled,
+                    effectiveFromYm = it.effectiveFromYm,
+                )
+            }
         }
 
     fun observeRecurringRules(ledgerId: String = SeedData.DEFAULT_LEDGER_ID): Flow<List<RecurringRuleSpec>> =
@@ -58,21 +83,35 @@ class BudgetRecurringRepository(
     private fun categoryBudgetId(ledgerId: String, categoryId: String): String =
         if (ledgerId == SeedData.DEFAULT_LEDGER_ID) "budget-cat-$categoryId-default" else "budget-cat-$ledgerId-$categoryId"
 
+    private fun resolveEffectiveFromYm(
+        existing: BudgetEntity?,
+        rolloverEnabled: Boolean,
+        currentYm: YearMonth,
+    ): String? = when {
+        existing == null || existing.deletedAt != null -> currentYm.toString()
+        !existing.rolloverEnabled && rolloverEnabled -> currentYm.toString()
+        else -> existing.effectiveFromYm
+    }
+
     suspend fun saveTotalBudget(
         limit: Money,
         rolloverEnabled: Boolean,
         ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+        currentYm: YearMonth = YearMonth.now(),
     ) {
         require(limit.isPositive) { "预算金额必须大于 0" }
+        val id = totalBudgetId(ledgerId)
+        val existing = folioDao.findBudgetById(id)
         folioDao.upsertBudget(
             BudgetEntity(
-                id = totalBudgetId(ledgerId),
+                id = id,
                 ledgerId = ledgerId,
                 accountId = null,
                 yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
                 limitMinor = limit.minor,
                 updatedHlc = HlcClock.now(),
                 rolloverEnabled = rolloverEnabled,
+                effectiveFromYm = resolveEffectiveFromYm(existing, rolloverEnabled, currentYm),
             ),
         )
     }
@@ -82,18 +121,22 @@ class BudgetRecurringRepository(
         limit: Money,
         rolloverEnabled: Boolean,
         ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+        currentYm: YearMonth = YearMonth.now(),
     ) {
         require(categoryId.isNotBlank()) { "请选择支出分类" }
         require(limit.isPositive) { "预算金额必须大于 0" }
+        val id = categoryBudgetId(ledgerId, categoryId)
+        val existing = folioDao.findBudgetById(id)
         folioDao.upsertBudget(
             BudgetEntity(
-                id = categoryBudgetId(ledgerId, categoryId),
+                id = id,
                 ledgerId = ledgerId,
                 accountId = categoryId,
                 yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
                 limitMinor = limit.minor,
                 updatedHlc = HlcClock.now(),
                 rolloverEnabled = rolloverEnabled,
+                effectiveFromYm = resolveEffectiveFromYm(existing, rolloverEnabled, currentYm),
             ),
         )
     }
@@ -109,30 +152,37 @@ class BudgetRecurringRepository(
     suspend fun applyBudgetRebalance(
         allocation: BudgetRebalanceAllocation,
         ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+        currentYm: YearMonth = YearMonth.now(),
     ) {
         require(allocation.totalPreserved) { "再平衡前后月度总预算必须保持恒定" }
         val hlc = HlcClock.now()
+        val fromId = categoryBudgetId(ledgerId, allocation.fromAccountId)
+        val toId = categoryBudgetId(ledgerId, allocation.toAccountId)
         db.withTransaction {
+            val existingFrom = folioDao.findBudgetById(fromId)
+            val existingTo = folioDao.findBudgetById(toId)
             folioDao.upsertBudget(
                 BudgetEntity(
-                    id = categoryBudgetId(ledgerId, allocation.fromAccountId),
+                    id = fromId,
                     ledgerId = ledgerId,
                     accountId = allocation.fromAccountId,
                     yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
                     limitMinor = allocation.fromNewBaseLimit.minor,
                     updatedHlc = hlc,
                     rolloverEnabled = allocation.fromRolloverEnabled,
+                    effectiveFromYm = resolveEffectiveFromYm(existingFrom, allocation.fromRolloverEnabled, currentYm),
                 ),
             )
             folioDao.upsertBudget(
                 BudgetEntity(
-                    id = categoryBudgetId(ledgerId, allocation.toAccountId),
+                    id = toId,
                     ledgerId = ledgerId,
                     accountId = allocation.toAccountId,
                     yearMonth = BudgetPaceEngine.DEFAULT_PERIOD,
                     limitMinor = allocation.toNewBaseLimit.minor,
                     updatedHlc = hlc,
                     rolloverEnabled = allocation.toRolloverEnabled,
+                    effectiveFromYm = resolveEffectiveFromYm(existingTo, allocation.toRolloverEnabled, currentYm),
                 ),
             )
         }
@@ -184,10 +234,8 @@ class BudgetRecurringRepository(
         occ: RecurringOccurrence,
         ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
     ): String? {
-        val existing = phase2Dao.findExternalIdsByPrefix(ledgerId, "${RecurringEngine.EXTERNAL_ID_PREFIX}%")
-        if (occ.externalId in existing) return null
         val occurredAt = occ.dueDate.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val base = LedgerEngine.expense(
+        val draft = LedgerEngine.expense(
             ledgerId = ledgerId,
             occurredAt = occurredAt,
             paymentAccountId = occ.rule.accountId,
@@ -195,28 +243,35 @@ class BudgetRecurringRepository(
             amount = occ.rule.amount,
             note = occ.rule.note?.ifBlank { null } ?: "周期固定 · ${occ.rule.name}",
             payee = occ.rule.name,
+        ).copy(
+            source = TransactionSource.RECURRING,
+            externalId = occ.externalId,
         )
-        return folioRepo.commitDraft(
-            base.copy(
-                source = TransactionSource.RECURRING,
-                externalId = occ.externalId,
-            ),
-        )
+        return db.withTransaction {
+            if (folioDao.findActiveTxIdByExternalId(ledgerId, occ.externalId) != null) {
+                return@withTransaction null
+            }
+            folioRepo.commitDraft(draft)
+        }
     }
 
     suspend fun autoPostDueRecurringRules(
         today: LocalDate = LocalDate.now(),
-        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
-    ): Int {
-        val specs = phase2Dao.getRecurringRules(ledgerId).map { it.toSpec() }
-        if (specs.isEmpty()) return 0
-        val postedIds = phase2Dao.findExternalIdsByPrefix(ledgerId, "${RecurringEngine.EXTERNAL_ID_PREFIX}%").toSet()
-        val dueList = RecurringEngine.findDueAutoPosts(specs, today, postedIds)
-        var postedCount = 0
-        for (occ in dueList) {
-            if (confirmRecurringOccurrence(occ, ledgerId) != null) postedCount++
-        }
-        return postedCount
+        ledgerId: String? = null,
+    ): AutoPostRecurringResult {
+        val targetLedgers = if (ledgerId != null) listOf(ledgerId) else folioDao.getActiveLedgerIds()
+        return executeAutoPostDueRecurringRules(
+            targetLedgers = targetLedgers,
+            loadDue = { activeLedgerId ->
+                val specs = phase2Dao.getRecurringRules(activeLedgerId).map { it.toSpec() }
+                if (specs.isEmpty()) emptyList()
+                else {
+                    val postedIds = phase2Dao.findExternalIdsByPrefix(activeLedgerId, "${RecurringEngine.EXTERNAL_ID_PREFIX}%").toSet()
+                    RecurringEngine.findDueAutoPosts(specs, today, postedIds)
+                }
+            },
+            confirmOccurrence = { occ, activeLedgerId -> confirmRecurringOccurrence(occ, activeLedgerId) },
+        )
     }
 
     private fun RecurringRuleEntity.toSpec(): RecurringRuleSpec = RecurringRuleSpec(
@@ -232,4 +287,52 @@ class BudgetRecurringRepository(
         endYearMonth = endYearMonth?.let { runCatching { YearMonth.parse(it) }.getOrNull() },
         note = note,
     )
+
+    companion object {
+        internal suspend fun executeAutoPostDueRecurringRules(
+            targetLedgers: List<String>,
+            loadDue: suspend (String) -> List<RecurringOccurrence>,
+            confirmOccurrence: suspend (RecurringOccurrence, String) -> String?,
+        ): AutoPostRecurringResult {
+            val postedTxIds = ArrayList<String>()
+            val failures = ArrayList<AutoPostRecurringFailure>()
+            for (activeLedgerId in targetLedgers) {
+                val dueList = try {
+                    loadDue(activeLedgerId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    failures.add(
+                        AutoPostRecurringFailure(
+                            ledgerId = activeLedgerId,
+                            reason = err.message ?: err.javaClass.simpleName,
+                        ),
+                    )
+                    continue
+                }
+                for (occ in dueList) {
+                    try {
+                        val txId = confirmOccurrence(occ, activeLedgerId)
+                        if (txId != null) postedTxIds.add(txId)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        failures.add(
+                            AutoPostRecurringFailure(
+                                ledgerId = activeLedgerId,
+                                ruleId = occ.rule.id,
+                                ruleName = occ.rule.name,
+                                reason = err.message ?: err.javaClass.simpleName,
+                            ),
+                        )
+                    }
+                }
+            }
+            return AutoPostRecurringResult(
+                postedCount = postedTxIds.size,
+                postedTxIds = postedTxIds,
+                failures = failures,
+            )
+        }
+    }
 }

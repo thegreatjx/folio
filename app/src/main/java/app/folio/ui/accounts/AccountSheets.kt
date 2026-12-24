@@ -59,6 +59,7 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
     var includeInNetWorth by remember { mutableStateOf(true) }
     var setAsDefault by remember { mutableStateOf(false) }
     var accountNote by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var showDiscardDraft by remember { mutableStateOf(false) }
     val hasStep2Draft = cardLast4.isNotBlank() || balanceInput.isNotBlank() || limitInput.isNotBlank() || accountNote.isNotBlank()
 
@@ -173,7 +174,8 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
             val previewModel = AccountModel(
                 "preview", alias.ifBlank { preset.shortName }, resolvedSubType.defaultType, resolvedSubType,
                 if (isLiabilityForm && previewBal.isPositive) -previewBal else previewBal,
-                cardLast4.ifBlank { null }, Money.parse(limitInput), billingDay.toIntOrNull(), repaymentDay.toIntOrNull(),
+                cardLast4.ifBlank { null }, Money.parse(limitInput),
+                billingDay.toIntOrNull()?.takeIf { it in 1..31 }, repaymentDay.toIntOrNull()?.takeIf { it in 1..31 },
                 bankCode = preset.code, bankName = preset.shortName, brandColorHex = preset.brandColorHex, accountNote = accountNote.ifBlank { null },
             )
 
@@ -188,22 +190,23 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
                     })
                 }
                 FolioCard {
-                    FormFieldRow("账户名称", alias, "如：招行工资卡", false) { alias = it }
+                    FormFieldRow("账户名称", alias, "如：招行工资卡", false) { alias = it; errorMsg = null }
                     HairlineDivider(startIndent = FolioSpacing.lg)
                     FormFieldRow("卡号尾号(选填)", cardLast4, "4位数字，如 6228", true, integerOnly = true) { if (it.length <= 4) cardLast4 = it }
                     HairlineDivider(startIndent = FolioSpacing.lg)
-                    FormFieldRow(if (isLiabilityForm) "当前已用待还" else "当前余额", balanceInput, "0.00", true) { balanceInput = it }
+                    FormFieldRow(if (isLiabilityForm) "当前已用待还" else "当前余额（可为负）", balanceInput, "0.00", true, allowNegative = !isLiabilityForm) { balanceInput = it; errorMsg = null }
                     if (isLiabilityForm) {
                         HairlineDivider(startIndent = FolioSpacing.lg)
-                        FormFieldRow("信用总额度", limitInput, "30000", true) { limitInput = it }
+                        FormFieldRow("信用总额度", limitInput, "30000", true) { limitInput = it; errorMsg = null }
                         HairlineDivider(startIndent = FolioSpacing.lg)
-                        FormFieldRow("每月账单日", billingDay, "1-28", true, integerOnly = true) { if (it.length <= 2) billingDay = it }
+                        FormFieldRow("每月账单日", billingDay, "1-31", true, integerOnly = true) { if (it.length <= 2) { billingDay = it; errorMsg = null } }
                         HairlineDivider(startIndent = FolioSpacing.lg)
-                        FormFieldRow("每月还款日", repaymentDay, "1-28", true, integerOnly = true) { if (it.length <= 2) repaymentDay = it }
+                        FormFieldRow("每月还款日", repaymentDay, "1-31", true, integerOnly = true) { if (it.length <= 2) { repaymentDay = it; errorMsg = null } }
                         Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.sm), Arrangement.End) {
                             FilterPill("还款日 = 账单日 + 20 天", false, {
-                                val bd = billingDay.toIntOrNull()?.coerceIn(1, 28) ?: 10
+                                val bd = billingDay.toIntOrNull()?.takeIf { it in 1..31 } ?: 10
                                 repaymentDay = (((bd + 19) % 28) + 1).toString()
+                                errorMsg = null
                             })
                         }
                     }
@@ -218,7 +221,10 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
                 Spacer(Modifier.height(FolioSpacing.md))
             }
 
-            Box(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.md)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.screenHorizontal, vertical = FolioSpacing.md)) {
+                errorMsg?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.labelMedium, color = colors.danger, modifier = Modifier.padding(bottom = FolioSpacing.xs))
+                }
                 PrimaryActionButton(
                     label = "保存账户",
                     enabled = alias.isNotBlank(),
@@ -226,14 +232,46 @@ internal fun AddAccountOverlay(onDismiss: () -> Unit, onSave: (CreateAccountInpu
                     cornerRadius = FolioRadii.control,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
+                        val balanceVal = if (balanceInput.isBlank()) Money.ZERO else Money.parse(balanceInput)
+                        if (balanceVal == null) {
+                            errorMsg = if (isLiabilityForm) "当前已用待还请填写有效金额" else "当前余额格式不正确，请检查后重试"
+                            return@PrimaryActionButton
+                        }
+                        val limitVal = if (limitInput.isBlank()) null else Money.parse(limitInput)
+                        if (limitInput.isNotBlank() && (limitVal == null || limitVal.isNegative)) {
+                            errorMsg = "信用总额度需为不小于 0 的有效金额"
+                            return@PrimaryActionButton
+                        }
+                        val billVal: Int?
+                        val repayVal: Int?
+                        if (isLiabilityForm) {
+                            if (balanceVal.isNegative) {
+                                errorMsg = "负债账户请按正数填写当前已用待还金额"
+                                return@PrimaryActionButton
+                            }
+                            val bd = billingDay.toIntOrNull()
+                            val rd = repaymentDay.toIntOrNull()
+                            if (bd == null || bd !in 1..31) {
+                                errorMsg = "账单日必须在 1-31 之间，请修改后再保存"
+                                return@PrimaryActionButton
+                            }
+                            if (rd == null || rd !in 1..31) {
+                                errorMsg = "还款日必须在 1-31 之间，请修改后再保存"
+                                return@PrimaryActionButton
+                            }
+                            billVal = bd; repayVal = rd
+                        } else {
+                            billVal = null; repayVal = null
+                        }
+                        errorMsg = null
                         val iconKey = if (isLiabilityForm) "credit_card" else if (preset.group == InstitutionGroup.BANK) "bank" else "wallet"
                         onSave(
                             CreateAccountInput(
                                 name = alias.trim(), subType = resolvedSubType,
-                                initialBalance = Money.parse(balanceInput) ?: Money.ZERO,
-                                cardLast4 = cardLast4.ifBlank { null }, creditLimit = Money.parse(limitInput),
-                                billingDay = billingDay.toIntOrNull()?.coerceIn(1, 31),
-                                repaymentDay = repaymentDay.toIntOrNull()?.coerceIn(1, 31),
+                                initialBalance = balanceVal,
+                                cardLast4 = cardLast4.ifBlank { null }, creditLimit = limitVal,
+                                billingDay = billVal,
+                                repaymentDay = repayVal,
                                 includeInNetWorth = includeInNetWorth, iconKey = iconKey,
                                 bankCode = preset.code, bankName = preset.shortName,
                                 brandColorHex = preset.brandColorHex, accountNote = accountNote.ifBlank { null },
@@ -279,8 +317,28 @@ private fun BankPickRow(bank: BankPreset, onClick: () -> Unit) {
     }
 }
 
+internal fun isAccountAmountInputValid(raw: String, integerOnly: Boolean = false, allowNegative: Boolean = false): Boolean {
+    if (raw.isEmpty()) return true
+    val body = if (allowNegative && !integerOnly && raw.startsWith('-')) raw.substring(1) else raw
+    if (body.isEmpty()) return allowNegative && !integerOnly && raw.startsWith('-')
+    if (integerOnly) return body.all { it.isDigit() }
+    var dots = 0
+    for (c in body) {
+        if (c == '.') dots++ else if (!c.isDigit()) return false
+    }
+    return dots <= 1
+}
+
 @Composable
-private fun FormFieldRow(label: String, value: String, placeholder: String, numeric: Boolean, integerOnly: Boolean = false, onValueChange: (String) -> Unit) {
+private fun FormFieldRow(
+    label: String,
+    value: String,
+    placeholder: String,
+    numeric: Boolean,
+    integerOnly: Boolean = false,
+    allowNegative: Boolean = false,
+    onValueChange: (String) -> Unit,
+) {
     val colors = LocalFolioColors.current
     val focusManager = LocalFocusManager.current
     Row(Modifier.fillMaxWidth().height(54.dp).padding(horizontal = FolioSpacing.lg), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -290,11 +348,7 @@ private fun FormFieldRow(label: String, value: String, placeholder: String, nume
             BasicTextField(
                 value = value,
                 onValueChange = { raw ->
-                    when {
-                        !numeric -> onValueChange(raw)
-                        integerOnly && raw.all { c -> c.isDigit() } -> onValueChange(raw)
-                        !integerOnly && raw.all { c -> c.isDigit() || c == '.' } -> onValueChange(raw)
-                    }
+                    if (!numeric || isAccountAmountInputValid(raw, integerOnly, allowNegative)) onValueChange(raw)
                 },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),

@@ -24,13 +24,13 @@ data class QuickTemplateModel(
 class QuickEntryRepository(private val db: FolioDatabase) {
     private val dao = db.quickEntryDao()
 
-    fun observeCategoryRules(): Flow<List<ParserCategoryRule>> =
-        dao.observeCategoryRules().map { list ->
+    fun observeCategoryRules(ledgerId: String = SeedData.DEFAULT_LEDGER_ID): Flow<List<ParserCategoryRule>> =
+        dao.observeCategoryRules(ledgerId).map { list ->
             list.map { ParserCategoryRule(it.keyword, it.categoryId, it.hitCount) }
         }
 
-    fun observeTemplates(): Flow<List<QuickTemplateModel>> =
-        dao.observeQuickTemplates().map { list ->
+    fun observeTemplates(ledgerId: String = SeedData.DEFAULT_LEDGER_ID): Flow<List<QuickTemplateModel>> =
+        dao.observeQuickTemplates(ledgerId).map { list ->
             list.map {
                 QuickTemplateModel(
                     id = it.id,
@@ -43,25 +43,30 @@ class QuickEntryRepository(private val db: FolioDatabase) {
             }
         }
 
-    suspend fun ensureDefaultTemplatesSeeded() {
-        if (dao.countQuickTemplates() > 0) return
+    suspend fun ensureDefaultTemplatesSeeded(ledgerId: String = SeedData.DEFAULT_LEDGER_ID) {
+        if (dao.countQuickTemplates(ledgerId) > 0) return
         val now = System.currentTimeMillis()
+        val prefix = if (ledgerId == SeedData.DEFAULT_LEDGER_ID) "" else "$ledgerId:"
         dao.upsertQuickTemplates(
             listOf(
-                QuickTemplateEntity("tpl-metro", "地铁", Money.ofYuan(3).minor, SeedData.CAT_EXP_TRANS_TRANSIT, null, false, 10, now),
-                QuickTemplateEntity("tpl-breakfast", "早餐", Money.ofYuan(12).minor, SeedData.CAT_EXP_FOOD_MEAL, null, false, 20, now),
-                QuickTemplateEntity("tpl-coffee", "咖啡", Money.ofYuan(15).minor, SeedData.CAT_EXP_FOOD_DRINK, null, false, 30, now),
-                QuickTemplateEntity("tpl-lunch", "午饭", Money.ofYuan(25).minor, SeedData.CAT_EXP_FOOD_MEAL, null, false, 40, now),
+                QuickTemplateEntity("${prefix}tpl-metro", "地铁", Money.ofYuan(3).minor, "${prefix}${SeedData.CAT_EXP_TRANS_TRANSIT}", null, false, 10, now, ledgerId),
+                QuickTemplateEntity("${prefix}tpl-breakfast", "早餐", Money.ofYuan(12).minor, "${prefix}${SeedData.CAT_EXP_FOOD_MEAL}", null, false, 20, now, ledgerId),
+                QuickTemplateEntity("${prefix}tpl-coffee", "咖啡", Money.ofYuan(15).minor, "${prefix}${SeedData.CAT_EXP_FOOD_DRINK}", null, false, 30, now, ledgerId),
+                QuickTemplateEntity("${prefix}tpl-lunch", "午饭", Money.ofYuan(25).minor, "${prefix}${SeedData.CAT_EXP_FOOD_MEAL}", null, false, 40, now, ledgerId),
             )
         )
     }
 
-    suspend fun learnCategoryRule(rawKeyword: String, categoryId: String) {
+    suspend fun learnCategoryRule(
+        rawKeyword: String,
+        categoryId: String,
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
+    ) {
         val kw = rawKeyword.trim().lowercase()
         if (kw.isEmpty() || categoryId.isBlank()) return
-        val existing = dao.findCategoryRule(kw)
+        val existing = dao.findCategoryRule(ledgerId, kw)
         val nextCount = if (existing != null && existing.categoryId == categoryId) existing.hitCount + 1 else 1
-        dao.upsertCategoryRule(CategoryRuleEntity(kw, categoryId, nextCount, System.currentTimeMillis()))
+        dao.upsertCategoryRule(CategoryRuleEntity(kw, categoryId, nextCount, System.currentTimeMillis(), ledgerId))
     }
 
     suspend fun saveTemplate(
@@ -71,6 +76,7 @@ class QuickEntryRepository(private val db: FolioDatabase) {
         accountId: String?,
         isIncome: Boolean = false,
         existingId: String? = null,
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
     ) {
         val cleanLabel = label.trim()
         require(cleanLabel.isNotEmpty()) { "模板名称不能为空" }
@@ -86,6 +92,7 @@ class QuickEntryRepository(private val db: FolioDatabase) {
                 isIncome = isIncome,
                 sortOrder = 100,
                 updatedAt = now,
+                ledgerId = ledgerId,
             )
         )
     }

@@ -57,6 +57,7 @@ fun TransactionDetailSheet(
     onCreateTag: (suspend (String, String) -> Result<TagModel>)? = null,
 ) {
     var actionMode by remember(tx.id) { mutableStateOf<String?>(null) }
+    var actionError by remember(tx.id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(tx.id) { mutableStateOf(false) }
     var showPostings by remember(tx.id) { mutableStateOf(false) }
     var proAccountingMode by remember(tx.id) { mutableStateOf(false) }
@@ -73,6 +74,7 @@ fun TransactionDetailSheet(
             onDismiss = { showEditSheet = false },
             onSave = { draft, tagIds -> onUpdateTx?.invoke(draft, tagIds) { showEditSheet = false; onDismiss() } },
             onCreateTag = onCreateTag,
+            hideAmounts = effectiveMasked,
         )
         return
     }
@@ -83,13 +85,14 @@ fun TransactionDetailSheet(
     val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE } }
     val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE && it.parentId == null } }
     val timeStr = remember(tx.occurredAt) { Instant.ofEpochMilli(tx.occurredAt).atZone(ZoneId.systemDefault()).format(RECEIPT_TIME_FMT) }
-    val canRefund = tx.kind == TransactionKind.EXPENSE && tx.primaryCategoryId != null && (refundState == null || !refundState.isFullyRefunded)
+    val canRefund = tx.kind == TransactionKind.EXPENSE && tx.primaryCategoryId != null &&
+        (refundState == null || !refundState.isFullyRefunded) && onRefundWithNote != null
     val canSettle = tx.kind == TransactionKind.REIMBURSE_ADVANCE &&
         (tx.reimburseStatus == ReimburseStatus.PENDING || tx.reimburseStatus == ReimburseStatus.PARTIAL) &&
         (reimburseState == null || reimburseState.remainingReceivable.isPositive)
     val canEdit = onUpdateTx != null && (tx.kind == TransactionKind.EXPENSE || tx.kind == TransactionKind.INCOME)
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         DetailReceiptCard(
             tx = tx, timeStr = timeStr, refundState = refundState, reimburseState = reimburseState,
             masked = effectiveMasked, onToggleReveal = { revealTemporarily = !revealTemporarily },
@@ -111,16 +114,37 @@ fun TransactionDetailSheet(
         if (actionMode == "refund") {
             RefundActionCard(
                 tx = tx, refundState = refundState, fundingAccounts = fundingAccounts,
-                onConfirm = { m, accId, note -> if (onRefundWithNote != null) onRefundWithNote(m, accId, note) else onRefund(m, accId) },
-                onCancel = { actionMode = null },
+                onConfirm = { m, accId, note ->
+                    val callback = onRefundWithNote
+                    if (callback != null) {
+                        actionError = null
+                        callback(m, accId, note)
+                    } else {
+                        actionError = "当前入口不支持带备注退款，请前往明细或资产页操作"
+                    }
+                },
+                onCancel = { actionMode = null; actionError = null },
+                masked = effectiveMasked,
             )
         } else if (actionMode == "settle") {
             ReimburseSettleActionCard(
                 tx = tx, reimburseState = reimburseState, assetAccounts = assetAccounts, expenseCategories = expenseCategories,
-                onSettleFullWithShortfall = onSettleReimburse,
-                onSettlePartial = { m, accId -> if (onSettleReimbursePartial != null) onSettleReimbursePartial(m, accId) else onSettleReimburse(m, accId, expenseCategories.firstOrNull()?.id) },
-                onCancel = { actionMode = null },
+                onSettleFullWithShortfall = { m, accId, catId -> actionError = null; onSettleReimburse(m, accId, catId) },
+                onSettlePartial = { m, accId ->
+                    val callback = onSettleReimbursePartial
+                    if (callback != null) {
+                        actionError = null
+                        callback(m, accId)
+                    } else {
+                        actionError = "当前入口不支持保留待报销余额，请改选「结清差额转支出」或前往明细页操作"
+                    }
+                },
+                onCancel = { actionMode = null; actionError = null },
+                masked = effectiveMasked,
             )
+        }
+        actionError?.let { message ->
+            Text(message, style = MaterialTheme.typography.bodySmall, color = LocalFolioColors.current.danger)
         }
         DetailBottomActions(tx, canEdit, canRefund, confirmDelete, refundState, effectiveMasked, { confirmDelete = it }, { showEditSheet = true }, { actionMode = "refund" }, onDelete)
         PostingsDisclosureCard(tx, showPostings, proAccountingMode, effectiveMasked, { showPostings = !showPostings }, { proAccountingMode = it })

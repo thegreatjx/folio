@@ -1,18 +1,22 @@
 package app.folio.data.repo
 
+import androidx.room.withTransaction
 import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.ClosedLoopEngine
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.HlcClock
 import app.folio.core.ledger.LedgerEngine
+import app.folio.core.ledger.LedgerValidationException
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.ReimburseStatus
 import app.folio.core.ledger.UuidV7
-import app.folio.data.backup.BackupSnapshot
 import app.folio.data.backup.BackupPreviewInfo
+import app.folio.data.backup.BackupSnapshot
 import app.folio.data.backup.EncryptedBackupCodec
+import app.folio.data.backup.LocalSafetyBackupInfo
+import app.folio.data.backup.LocalSafetyRestoreOutcome
 import app.folio.data.backup.SnapshotRestoreHelper
 import app.folio.data.db.AccountEntity
 import app.folio.data.db.BudgetEntity
@@ -27,7 +31,6 @@ import app.folio.data.db.TransactionWithPostings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.io.File
-import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
@@ -79,23 +82,27 @@ class FolioRepository(
             rows.map { LedgerModel(it.id, it.name, it.baseCurrency, it.sortOrder) }
         }
 
+    suspend fun getActiveLedgerIds(): List<String> = dao.getActiveLedgerIds()
+
     suspend fun createLedger(name: String): LedgerModel {
         val clean = name.trim()
         require(clean.isNotEmpty()) { "账本名称不能为空" }
         val now = System.currentTimeMillis()
         val id = "ledger-${UuidV7.next(now)}"
-        val count = dao.countActiveLedgers()
-        val entity = LedgerEntity(
-            id = id,
-            name = clean.take(16),
-            baseCurrency = "CNY",
-            sortOrder = count,
-            archived = false,
-            updatedHlc = HlcClock.now(now),
-        )
-        dao.upsertLedgers(listOf(entity))
-        dao.upsertAccounts(SeedData.defaultAccounts(id))
-        return LedgerModel(entity.id, entity.name, entity.baseCurrency, entity.sortOrder)
+        return db.withTransaction {
+            val count = dao.countActiveLedgers()
+            val entity = LedgerEntity(
+                id = id,
+                name = clean.take(16),
+                baseCurrency = "CNY",
+                sortOrder = count,
+                archived = false,
+                updatedHlc = HlcClock.now(now),
+            )
+            dao.upsertLedgers(listOf(entity))
+            dao.upsertAccounts(SeedData.defaultAccounts(id))
+            LedgerModel(entity.id, entity.name, entity.baseCurrency, entity.sortOrder)
+        }
     }
 
     suspend fun renameLedger(ledgerId: String, newName: String) {
@@ -174,85 +181,45 @@ class FolioRepository(
         }
     }
 
-    fun computeNetWorth(accounts: List<AccountModel>): NetWorthSummary {
-        var assets = 0L; var liabilities = 0L; var receivables = 0L
-        for (acc in accounts) {
-            if (!acc.includeInNetWorth) continue
-            when (acc.type) {
-                AccountType.ASSET -> {
-                    assets += acc.balance.minor
-                    if (acc.subType == AccountSubType.RECEIVABLE) receivables += acc.balance.minor
-                }
-                AccountType.LIABILITY -> liabilities += acc.balance.minor
-                else -> Unit
+    fun computeNetWorth(accounts: List<AccountModel>): NetWorthSummary =
+        FolioRepositorySupport.computeNetWorth(accounts)
+
+    fun computeMonthlySummary(yearMonth: YearMonth, allItems: List<TransactionItem>): MonthlySummary =
+        FolioRepositorySupport.computeMonthlySummary(yearMonth, allItems)
+
+    suspend fun commitDraft(draft: DraftTransaction, tagIds: List<String> = emptyList()): String =
+        db.withTransaction {
+            saveDraftInTx(draft, tagIds, HashMap())
+        }
+
+    suspend fun commitDraftsBatch(drafts: List<DraftTransaction>, tagIds: List<String> = emptyList()): List<String> {
+        if (drafts.isEmpty()) return emptyList()
+        return db.withTransaction {
+            val batchRefundedByOrig = HashMap<String, Long>()
+            val ids = ArrayList<String>(drafts.size)
+            for (draft in drafts) {
+                ids.add(saveDraftInTx(draft, tagIds, batchRefundedByOrig))
             }
+            ids
         }
-        return NetWorthSummary(Money(assets + liabilities), Money(assets), Money(-liabilities), Money(receivables))
     }
 
-    fun computeMonthlySummary(yearMonth: YearMonth, allItems: List<TransactionItem>): MonthlySummary {
-        val items = ArrayList<TransactionItem>()
-        var totalExpense = 0L; var totalIncome = 0L
-        val dailyExp = HashMap<LocalDate, Long>(); val dailyInc = HashMap<LocalDate, Long>()
-        val startDay = yearMonth.atDay(1).toEpochDay()
-        val endDay = yearMonth.atEndOfMonth().toEpochDay()
-
-        var lo = 0; var hi = allItems.size
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (allItems[mid].epochDay > endDay) lo = mid + 1 else hi = mid
-        }
-        for (i in lo until allItems.size) {
-            val item = allItems[i]
-            if (item.epochDay < startDay) break
-            items.add(item)
-            if (item.excludeFromStats) continue
-            for (p in item.postings) {
-                when (p.accountType) {
-                    AccountType.EXPENSE -> {
-                        totalExpense += p.amount.minor
-                        dailyExp[item.localDate] = (dailyExp[item.localDate] ?: 0L) + p.amount.minor
-                    }
-                    AccountType.INCOME -> {
-                        val inc = -p.amount.minor
-                        totalIncome += inc
-                        dailyInc[item.localDate] = (dailyInc[item.localDate] ?: 0L) + inc
-                    }
-                    else -> Unit
-                }
-            }
-        }
-        val dailyTotals = (dailyExp.keys + dailyInc.keys).associateWith { d ->
-            Money(dailyExp[d] ?: 0L) to Money(dailyInc[d] ?: 0L)
-        }
-        val anchor = if (yearMonth == YearMonth.now()) LocalDate.now() else yearMonth.atEndOfMonth()
-        val last7 = (6 downTo 0).map { offset ->
-            ((dailyExp[anchor.minusDays(offset.toLong())] ?: 0L).toDouble() / Money.SCALE.toDouble())
-                .toFloat().coerceAtLeast(0f)
-        }
-        return MonthlySummary(yearMonth, Money(totalExpense), Money(totalIncome), Money(totalIncome - totalExpense), items, dailyTotals, last7)
+    suspend fun deleteTransaction(txId: String) {
+        dao.softDeleteWithRefunds(txId, System.currentTimeMillis(), HlcClock.now())
     }
 
-    suspend fun saveMonthlyBudget(limit: Money, ledgerId: String = SeedData.DEFAULT_LEDGER_ID) {
-        dao.upsertBudget(BudgetEntity("budget-total-default", ledgerId, null, "DEFAULT", limit.minor, HlcClock.now()))
+    suspend fun restoreTransaction(txId: String) {
+        dao.restoreTransactionsBatch(listOf(txId), HlcClock.now())
     }
-
-    suspend fun commitDraft(draft: DraftTransaction, tagIds: List<String> = emptyList()): String {
-        val (entity, postings) = toDbEntities(draft, HlcClock.now())
-        dao.saveTransaction(entity, postings)
-        if (tagIds.isNotEmpty()) {
-            dao.setTagsForTransaction(entity.id, tagIds)
-        }
-        return entity.id
-    }
-
-    suspend fun deleteTransaction(txId: String) = dao.softDeleteTransaction(txId, System.currentTimeMillis(), HlcClock.now())
-    suspend fun restoreTransaction(txId: String) = dao.restoreTransaction(txId, HlcClock.now())
 
     suspend fun deleteTransactionWithRefunds(txId: String): List<String> =
         dao.softDeleteWithRefunds(txId, System.currentTimeMillis(), HlcClock.now())
 
-    suspend fun restoreTransactionsBatch(txIds: List<String>) = dao.restoreTransactionsBatch(txIds, HlcClock.now())
+    suspend fun deleteTransactionsBatch(txIds: List<String>): List<String> =
+        dao.softDeleteTransactionsBatch(txIds, System.currentTimeMillis(), HlcClock.now())
+
+    suspend fun restoreTransactionsBatch(txIds: List<String>) =
+        dao.restoreTransactionsBatch(txIds, HlcClock.now())
 
     suspend fun updateTransaction(draft: DraftTransaction, tagIds: List<String>) {
         val existing = dao.getTransactionEntityById(draft.id)
@@ -306,80 +273,101 @@ class FolioRepository(
     suspend fun reconcileAccount(
         accountId: String, actualBalance: Money,
         note: String? = "余额调整", ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
-    ): Boolean {
+    ): Boolean = db.withTransaction {
         val current = Money(dao.getAccountBalanceMinor(accountId))
-        val equityAcc = dao.findAccountBySubType(ledgerId, AccountSubType.EQUITY_ADJUST.name) ?: return false
+        val equityAcc = dao.findAccountBySubType(ledgerId, AccountSubType.EQUITY_ADJUST.name) ?: return@withTransaction false
         val now = System.currentTimeMillis()
         val draft = LedgerEngine.balanceAdjustment(ledgerId, now, accountId, equityAcc.id, current, actualBalance, note)
-        if (draft != null) commitDraft(draft)
+        if (draft != null) saveDraftInTx(draft, emptyList(), HashMap())
         dao.insertReconciliation(ReconciliationEntity(UuidV7.next(now), accountId, now, current.minor, actualBalance.minor, draft?.id))
-        return draft != null
+        draft != null
     }
 
     suspend fun createAccount(input: CreateAccountInput, ledgerId: String = SeedData.DEFAULT_LEDGER_ID): String {
         val now = System.currentTimeMillis()
         val accId = UuidV7.next(now)
-        dao.upsertAccount(
-            AccountEntity(
-                id = accId, ledgerId = ledgerId, name = input.name.trim(),
-                accountType = input.subType.defaultType.name, subType = input.subType.name,
-                cardLast4 = input.cardLast4?.trim()?.ifEmpty { null },
-                creditLimitMinor = input.creditLimit?.minor, billingDay = input.billingDay,
-                repaymentDay = input.repaymentDay, includeInNetWorth = input.includeInNetWorth,
-                iconKey = input.iconKey, sortOrder = 500, updatedHlc = HlcClock.now(now),
-                bankCode = input.bankCode, bankName = input.bankName,
-                brandColorHex = input.brandColorHex, accountNote = input.accountNote?.trim()?.ifEmpty { null },
-            ),
-        )
-        if (!input.initialBalance.isZero) {
-            dao.findAccountBySubType(ledgerId, AccountSubType.EQUITY_OPENING.name)?.let { opening ->
-                val target = if (input.subType.defaultType == AccountType.LIABILITY && input.initialBalance.isPositive) {
-                    -input.initialBalance
-                } else {
-                    input.initialBalance
+        return db.withTransaction {
+            dao.upsertAccount(
+                AccountEntity(
+                    id = accId, ledgerId = ledgerId, name = input.name.trim(),
+                    accountType = input.subType.defaultType.name, subType = input.subType.name,
+                    cardLast4 = input.cardLast4?.trim()?.ifEmpty { null },
+                    creditLimitMinor = input.creditLimit?.minor, billingDay = input.billingDay,
+                    repaymentDay = input.repaymentDay, includeInNetWorth = input.includeInNetWorth,
+                    iconKey = input.iconKey, sortOrder = 500, updatedHlc = HlcClock.now(now),
+                    bankCode = input.bankCode, bankName = input.bankName,
+                    brandColorHex = input.brandColorHex, accountNote = input.accountNote?.trim()?.ifEmpty { null },
+                ),
+            )
+            if (!input.initialBalance.isZero) {
+                dao.findAccountBySubType(ledgerId, AccountSubType.EQUITY_OPENING.name)?.let { opening ->
+                    val target = if (input.subType.defaultType == AccountType.LIABILITY && input.initialBalance.isPositive) {
+                        -input.initialBalance
+                    } else {
+                        input.initialBalance
+                    }
+                    LedgerEngine.balanceAdjustment(ledgerId, now, accId, opening.id, Money.ZERO, target, "建账期初余额")
+                        ?.let { saveDraftInTx(it, emptyList(), HashMap()) }
                 }
-                LedgerEngine.balanceAdjustment(ledgerId, now, accId, opening.id, Money.ZERO, target, "建账期初余额")
-                    ?.let { commitDraft(it) }
             }
+            accId
         }
-        return accId
     }
 
     suspend fun exportEncryptedBackup(passphrase: String): ByteArray =
         EncryptedBackupCodec.encrypt(SnapshotRestoreHelper.captureSnapshot(db), passphrase)
 
     suspend fun importEncryptedBackup(blob: ByteArray, passphrase: String) {
-        val s = EncryptedBackupCodec.decrypt(blob, passphrase)
-        applyBackupSnapshot(s)
+        FolioRepositorySupport.checkBackupPayloadSize(blob, label = "加密备份")
+        FolioRepositorySupport.applyBackupSnapshot(db, safetyBackupDir, EncryptedBackupCodec.decrypt(blob, passphrase))
     }
 
     suspend fun importPlainJsonBackup(bytes: ByteArray) {
-        applyBackupSnapshot(decodePlainJsonBackup(bytes))
+        FolioRepositorySupport.applyBackupSnapshot(db, safetyBackupDir, FolioRepositorySupport.decodePlainJsonBackup(bytes))
     }
 
     fun previewPlainJsonBackup(bytes: ByteArray): BackupPreviewInfo =
-        SnapshotRestoreHelper.buildPreviewInfo(decodePlainJsonBackup(bytes))
+        SnapshotRestoreHelper.buildPreviewInfo(FolioRepositorySupport.decodePlainJsonBackup(bytes))
 
-    fun previewEncryptedBackup(blob: ByteArray, passphrase: String): BackupPreviewInfo =
-        SnapshotRestoreHelper.buildPreviewInfo(EncryptedBackupCodec.decrypt(blob, passphrase))
-
-    suspend fun applyVerifiedBackup(snapshot: BackupSnapshot) = applyBackupSnapshot(snapshot)
-
-    private fun decodePlainJsonBackup(bytes: ByteArray): BackupSnapshot {
-        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-        return json.decodeFromString<BackupSnapshot>(String(bytes, Charsets.UTF_8))
+    fun previewEncryptedBackup(blob: ByteArray, passphrase: String): BackupPreviewInfo {
+        FolioRepositorySupport.checkBackupPayloadSize(blob, label = "加密备份")
+        return SnapshotRestoreHelper.buildPreviewInfo(EncryptedBackupCodec.decrypt(blob, passphrase))
     }
 
-    private suspend fun applyBackupSnapshot(s: BackupSnapshot) {
-        val dir = safetyBackupDir
-        if (dir != null) {
-            SnapshotRestoreHelper.saveLocalSafetyBackup(dir, SnapshotRestoreHelper.captureSnapshot(db))
+    suspend fun applyVerifiedBackup(snapshot: BackupSnapshot) =
+        FolioRepositorySupport.applyBackupSnapshot(db, safetyBackupDir, snapshot)
+
+    fun listLocalSafetyBackups(): List<LocalSafetyBackupInfo> =
+        FolioRepositorySupport.listLocalSafetyBackups(safetyBackupDir)
+
+    fun previewLocalSafetyBackup(fileName: String): BackupPreviewInfo =
+        FolioRepositorySupport.previewLocalSafetyBackup(safetyBackupDir, fileName)
+
+    suspend fun restoreLocalSafetyBackup(fileName: String): LocalSafetyRestoreOutcome =
+        FolioRepositorySupport.restoreLocalSafetyBackup(db, safetyBackupDir, fileName)
+
+    private suspend fun saveDraftInTx(
+        draft: DraftTransaction,
+        tagIds: List<String>,
+        batchRefundedByOrig: MutableMap<String, Long>,
+    ): String {
+        val (entity, postings) = toDbEntities(draft, HlcClock.now())
+        FolioRepositorySupport.validateLinkedRefundInDb(dao, draft, batchRefundedByOrig)
+        dao.saveTransaction(entity, postings)
+        if (tagIds.isNotEmpty()) {
+            dao.setTagsForTransaction(entity.id, tagIds)
         }
-        SnapshotRestoreHelper.replaceAllTablesAtomically(db, s)
+        return entity.id
     }
 
-    private fun toDbEntities(draft: DraftTransaction, hlc: String): Pair<TransactionEntity, List<PostingEntity>> {
+    private suspend fun toDbEntities(draft: DraftTransaction, hlc: String): Pair<TransactionEntity, List<PostingEntity>> {
         val v = LedgerEngine.validate(draft)
+        val neededIds = v.postings.mapTo(HashSet()) { it.accountId }
+        val foundIds = dao.findAccountIdsInLedger(v.ledgerId, neededIds.toList()).toHashSet()
+        val foreignIds = neededIds.filter { it !in foundIds }
+        if (foreignIds.isNotEmpty()) {
+            throw LedgerValidationException("分录账户不属于当前账本：${foreignIds.joinToString()}")
+        }
         val entity = TransactionEntity(
             v.id, v.ledgerId, v.kind.name, v.occurredAt, v.postedAt, v.payee, v.note,
             v.paymentChannel.name, v.discount.minor, v.source.name, v.externalId, v.linkedTxId,

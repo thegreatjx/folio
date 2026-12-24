@@ -143,12 +143,24 @@ fun QuickTemplateEditorSheet(
     onDismiss: () -> Unit,
     onSave: (label: String, amount: Money, categoryId: String, accountId: String?, existingId: String?) -> Unit,
     onDelete: ((String) -> Unit)? = null,
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
 ) {
     val colors = LocalFolioColors.current
     var label by remember(editing) { mutableStateOf(editing?.label ?: "") }
     var amountText by remember(editing) { mutableStateOf(editing?.amount?.formatPlainInput() ?: "") }
-    var categoryId by remember(editing, expenseCategories) {
-        mutableStateOf(editing?.categoryId ?: expenseCategories.firstOrNull()?.id ?: "")
+    var categoryId by remember(editing, expenseCategories, subcategoriesByParent) {
+        mutableStateOf(
+            editing?.categoryId?.takeIf { existing ->
+                expenseCategories.any { it.id == existing } || subcategoriesByParent.values.any { subs -> subs.any { it.id == existing } }
+            } ?: expenseCategories.firstOrNull()?.id ?: "",
+        )
+    }
+    var activeParentId by remember(editing, expenseCategories, subcategoriesByParent) {
+        mutableStateOf(
+            expenseCategories.firstOrNull { it.id == categoryId }?.id
+                ?: subcategoriesByParent.entries.firstOrNull { (_, subs) -> subs.any { it.id == categoryId } }?.key
+                ?: expenseCategories.firstOrNull()?.id.orEmpty(),
+        )
     }
     var accountId by remember(editing) { mutableStateOf(editing?.accountId) }
     val parsedAmount = Money.parse(amountText)
@@ -177,7 +189,22 @@ fun QuickTemplateEditorSheet(
             Text("支出分类", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 expenseCategories.forEach { cat ->
-                    FilterPill(cat.name, cat.id == categoryId, { categoryId = cat.id })
+                    FilterPill(cat.name, activeParentId == cat.id, { activeParentId = cat.id; categoryId = cat.id })
+                }
+            }
+            val activeParent = expenseCategories.firstOrNull { it.id == activeParentId }
+            val activeSubs = activeParent?.let { subcategoriesByParent[it.id] }.orEmpty()
+            if (activeParent != null && activeSubs.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterPill("全部${activeParent.name}", categoryId == activeParent.id, { categoryId = activeParent.id })
+                    activeSubs.forEach { sub ->
+                        FilterPill(
+                            label = sub.name,
+                            selected = categoryId == sub.id,
+                            onClick = { categoryId = sub.id },
+                            leadingIcon = FolioIcons.forKey(sub.iconKey),
+                        )
+                    }
                 }
             }
         }

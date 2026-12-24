@@ -33,10 +33,16 @@ import app.folio.ui.components.EditorialSegmentedBar
 import app.folio.ui.components.FilterPill
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.LabeledFieldRow
+import app.folio.ui.components.MaskedAmountFieldRow
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import app.folio.ui.theme.LocalPrivacyMode
+
+private enum class RefundInputError { INVALID, EXCEEDS }
+
+private enum class SettleInputError { INVALID, EXCEEDS }
 
 @Composable
 fun RefundSummaryBanner(refundState: LinkedRefundState, masked: Boolean = false) {
@@ -87,6 +93,7 @@ fun RefundActionCard(
     fundingAccounts: List<AccountModel>,
     onConfirm: (Money, String, String) -> Unit,
     onCancel: () -> Unit,
+    masked: Boolean = LocalPrivacyMode.current,
 ) {
     val colors = LocalFolioColors.current
     val maxRefundable = refundState?.remainingRefundable ?: tx.displayAmount.absolute
@@ -95,23 +102,35 @@ fun RefundActionCard(
     var accountId by remember(tx.id, fundingAccounts) {
         mutableStateOf(tx.primaryAccountId ?: fundingAccounts.firstOrNull()?.id ?: "")
     }
-    var err by remember { mutableStateOf<String?>(null) }
+    var revealAmount by remember(tx.id) { mutableStateOf(false) }
+    val inputMasked = masked && !revealAmount
+    var errorKind by remember(tx.id) { mutableStateOf<RefundInputError?>(null) }
 
     FolioCard {
         Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("记录退款", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                 Text(
-                    "可退 ${maxRefundable.format()}",
+                    if (inputMasked) "可退 ••••" else "可退 ${maxRefundable.format()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                     color = colors.inkSecondary,
                 )
             }
             Text("仅记账：将退款金额加回所选账户并冲减支出，不会自动向商家发起退款。", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
-            LabeledFieldRow("退款金额", amountInput, { amountInput = it; err = null }, "0.00", prefix = "¥", numericOnly = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
-                FilterPill("全额退", false, { amountInput = maxRefundable.formatPlainInput(); err = null })
-                FilterPill("退一半", false, { amountInput = Money(maxRefundable.minor / 2).formatPlainInput(); err = null })
+            MaskedAmountFieldRow(
+                label = "退款金额",
+                value = amountInput,
+                onValueChange = { amountInput = it; errorKind = null },
+                placeholder = "0.00",
+                prefix = "¥",
+                masked = inputMasked,
+            )
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                FilterPill("全额退", false, { amountInput = maxRefundable.formatPlainInput(); errorKind = null })
+                FilterPill("退一半", false, { amountInput = Money(maxRefundable.minor / 2).formatPlainInput(); errorKind = null })
+                if (masked) {
+                    FilterPill(if (inputMasked) "显示金额" else "隐藏金额", !inputMasked, { revealAmount = !revealAmount })
+                }
             }
             LabeledFieldRow("退款备注", refundNote, { refundNote = it }, "选填，如部分退货")
             Text("退款到账户", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
@@ -120,16 +139,22 @@ fun RefundActionCard(
                     FilterPill(acc.displayName, acc.id == accountId, { accountId = acc.id })
                 }
             }
-            err?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+            errorKind?.let { kind ->
+                val message = when (kind) {
+                    RefundInputError.INVALID -> "请输入大于 0 的退款金额"
+                    RefundInputError.EXCEEDS -> if (inputMasked) "退款金额不能超过可退余额 ••••" else "退款金额不能超过可退余额 ${maxRefundable.format()}"
+                }
+                Text(message, style = MaterialTheme.typography.labelSmall, color = colors.danger)
+            }
             Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
                 FilterPill("取消", false, onCancel)
                 Spacer(Modifier.width(FolioSpacing.sm))
                 FilterPill("确认退款", true, {
                     val m = Money.parse(amountInput)
                     if (m == null || !m.isPositive) {
-                        err = "请输入大于 0 的退款金额"
+                        errorKind = RefundInputError.INVALID
                     } else if (m > maxRefundable) {
-                        err = "退款金额不能超过可退余额 ${maxRefundable.format()}"
+                        errorKind = RefundInputError.EXCEEDS
                     } else {
                         onConfirm(m, accountId, refundNote.trim())
                     }
@@ -148,6 +173,7 @@ fun ReimburseSettleActionCard(
     onSettleFullWithShortfall: (Money, String, String?) -> Unit,
     onSettlePartial: (Money, String) -> Unit,
     onCancel: () -> Unit,
+    masked: Boolean = LocalPrivacyMode.current,
 ) {
     val colors = LocalFolioColors.current
     val remaining = reimburseState?.remainingReceivable ?: tx.displayAmount.absolute
@@ -155,7 +181,9 @@ fun ReimburseSettleActionCard(
     var accountId by remember(assetAccounts) { mutableStateOf(assetAccounts.firstOrNull()?.id ?: "") }
     var shortfallCatId by remember(expenseCategories) { mutableStateOf(expenseCategories.firstOrNull()?.id ?: "") }
     var settleModeIdx by remember { mutableIntStateOf(0) } // 0=结清(差额转支出), 1=分次部分回款
-    var err by remember { mutableStateOf<String?>(null) }
+    var revealAmount by remember(tx.id) { mutableStateOf(false) }
+    val inputMasked = masked && !revealAmount
+    var errorKind by remember(tx.id) { mutableStateOf<SettleInputError?>(null) }
     val parsed = Money.parse(amountInput)
     val hasShortfall = parsed != null && parsed.isPositive && parsed < remaining
 
@@ -164,12 +192,24 @@ fun ReimburseSettleActionCard(
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("报销入账", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                 Text(
-                    "待收 ${remaining.format()}",
+                    if (inputMasked) "待收 ••••" else "待收 ${remaining.format()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                     color = colors.inkSecondary,
                 )
             }
-            LabeledFieldRow("到账金额", amountInput, { amountInput = it; err = null }, "0.00", prefix = "¥", numericOnly = true)
+            MaskedAmountFieldRow(
+                label = "到账金额",
+                value = amountInput,
+                onValueChange = { amountInput = it; errorKind = null },
+                placeholder = "0.00",
+                prefix = "¥",
+                masked = inputMasked,
+            )
+            if (masked) {
+                Row(Modifier.fillMaxWidth(), Arrangement.End) {
+                    FilterPill(if (inputMasked) "显示金额" else "隐藏金额", !inputMasked, { revealAmount = !revealAmount })
+                }
+            }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                 assetAccounts.forEach { acc ->
                     FilterPill(acc.displayName, acc.id == accountId, { accountId = acc.id })
@@ -182,7 +222,11 @@ fun ReimburseSettleActionCard(
                     onSelect = { settleModeIdx = it },
                 )
                 if (settleModeIdx == 0) {
-                    Text("未报销差额 ${(remaining - parsed!!).format()} 计入个人支出：", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.warning)
+                    Text(
+                        if (inputMasked) "未报销差额 •••• 计入个人支出：" else "未报销差额 ${(remaining - parsed!!).format()} 计入个人支出：",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+                        color = colors.warning,
+                    )
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                         expenseCategories.take(10).forEach { cat ->
                             FilterPill(cat.name, cat.id == shortfallCatId, { shortfallCatId = cat.id })
@@ -190,16 +234,22 @@ fun ReimburseSettleActionCard(
                     }
                 }
             }
-            err?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+            errorKind?.let { kind ->
+                val message = when (kind) {
+                    SettleInputError.INVALID -> "请输入大于 0 的到账金额"
+                    SettleInputError.EXCEEDS -> if (inputMasked) "到账金额不能超过待收 ••••" else "到账金额不能超过待收 ${remaining.format()}"
+                }
+                Text(message, style = MaterialTheme.typography.labelSmall, color = colors.danger)
+            }
             Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically) {
                 FilterPill("取消", false, onCancel)
                 Spacer(Modifier.width(FolioSpacing.sm))
                 FilterPill("确认入账", true, {
                     val m = parsed
                     if (m == null || !m.isPositive) {
-                        err = "请输入大于 0 的到账金额"
+                        errorKind = SettleInputError.INVALID
                     } else if (m > remaining) {
-                        err = "到账金额不能超过待收 ${remaining.format()}"
+                        errorKind = SettleInputError.EXCEEDS
                     } else if (hasShortfall && settleModeIdx == 1) {
                         onSettlePartial(m, accountId)
                     } else {

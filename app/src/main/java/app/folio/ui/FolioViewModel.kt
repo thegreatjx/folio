@@ -5,15 +5,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.folio.core.ledger.AnalyticsPeriodKind
 import app.folio.core.ledger.BudgetRebalanceAllocation
-import app.folio.core.ledger.ClosedLoopEngine
 import app.folio.core.ledger.DateRange
 import app.folio.core.ledger.DraftTransaction
-import app.folio.core.ledger.LedgerEngine
 import app.folio.core.ledger.LedgerFilterState
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.RecurringOccurrence
-import app.folio.core.ledger.ReimburseStatus
 import app.folio.core.ledger.ai.AiConfig
 import app.folio.core.ledger.ai.AiConnectionResult
 import app.folio.core.ledger.ai.AiDraftItem
@@ -21,14 +18,14 @@ import app.folio.core.ledger.ai.AiParseResult
 import app.folio.core.ledger.ai.RefundCandidate
 import app.folio.core.ledger.sync.CloudConnectionCheckResult
 import app.folio.core.ledger.sync.CloudSyncConfig
-import app.folio.core.ledger.sync.CloudSyncConflictException
 import app.folio.core.ledger.transfer.BillColumnMapping
 import app.folio.core.ledger.transfer.BillImportResult
 import app.folio.core.ledger.transfer.ParsedImportRow
 import app.folio.core.ledger.transfer.RawBillTable
 import app.folio.data.backup.BackupPreviewInfo
 import app.folio.data.backup.BackupSnapshot
-import app.folio.data.db.SeedData
+import app.folio.data.backup.LocalSafetyBackupInfo
+import app.folio.data.backup.LocalSafetyRestoreOutcome
 import app.folio.data.prefs.ComposerMode
 import app.folio.data.prefs.FolioPreferences
 import app.folio.data.prefs.ThemeMode
@@ -47,6 +44,7 @@ import app.folio.feature.transfer.data.BillTransferRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -78,6 +76,9 @@ class FolioViewModel(
     val toastEvent: StateFlow<UndoEvent?> = _toastEvent
     val lastInsertedTxId: StateFlow<String?> = _lastInsertedTxId
 
+    private val syncBackup = FolioSyncBackupDelegate(repo, transferRepo, cloudSyncRepo) { _toastEvent.value = UndoEvent(it) }
+    private val loopDelegate = FolioStartupAndLoopDelegate(repo, quickEntryRepo, budgetRepo, cloudSyncRepo) { _toastEvent.value = it }
+
     private val pipeline = buildFolioStatePipeline(
         viewModelScope, repo, quickEntryRepo, budgetRepo, preferences,
         selectedMonth, analyticsActive, analyticsPeriodKind, analyticsAnchorDate, analyticsCustomRange,
@@ -85,6 +86,7 @@ class FolioViewModel(
     )
 
     val uiState: StateFlow<FolioUiState> = pipeline.uiStateFlow
+        .map(::reconcileUiStateRecurringAmounts)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FolioUiState())
 
     val analyticsState: StateFlow<AnalyticsUiState> = pipeline.analyticsStateFlow
@@ -92,14 +94,7 @@ class FolioViewModel(
 
     fun setAnalyticsActive(active: Boolean) { analyticsActive.value = active }
 
-    init {
-        viewModelScope.launch {
-            repo.ensureSeeded()
-            quickEntryRepo.ensureDefaultTemplatesSeeded()
-            val autoCount = runCatching { budgetRepo.autoPostDueRecurringRules() }.getOrDefault(0)
-            if (autoCount > 0) _toastEvent.value = UndoEvent("已自动入账 $autoCount 笔到期固定支出")
-        }
-    }
+    init { launch { loopDelegate.bootstrapAndAutoPost() } }
 
     fun prevMonth() { selectedMonth.value = selectedMonth.value.minusMonths(1) }
     fun nextMonth() { selectedMonth.value = selectedMonth.value.plusMonths(1) }
@@ -108,7 +103,9 @@ class FolioViewModel(
     fun setAnalyticsPeriodKind(kind: AnalyticsPeriodKind) {
         analyticsPeriodKind.value = kind
         if (kind == AnalyticsPeriodKind.MONTH) analyticsAnchorDate.value = selectedMonth.value.atDay(1)
-        else if (kind == AnalyticsPeriodKind.CUSTOM && analyticsCustomRange.value == null) analyticsCustomRange.value = DateRange(LocalDate.now().minusDays(29), LocalDate.now())
+        else if (kind == AnalyticsPeriodKind.CUSTOM && analyticsCustomRange.value == null) {
+            analyticsCustomRange.value = DateRange(LocalDate.now().minusDays(29), LocalDate.now())
+        }
     }
 
     fun stepAnalyticsPeriod(delta: Int) {
@@ -118,7 +115,8 @@ class FolioViewModel(
             AnalyticsPeriodKind.YEAR -> analyticsAnchorDate.value = analyticsAnchorDate.value.plusYears(delta.toLong())
             AnalyticsPeriodKind.CUSTOM -> {
                 val cur = analyticsCustomRange.value ?: DateRange(LocalDate.now().minusDays(29), LocalDate.now())
-                val shift = cur.dayCount.toLong() * delta; analyticsCustomRange.value = DateRange(cur.start.plusDays(shift), cur.endInclusive.plusDays(shift))
+                val shift = cur.dayCount.toLong() * delta
+                analyticsCustomRange.value = DateRange(cur.start.plusDays(shift), cur.endInclusive.plusDays(shift))
             }
             AnalyticsPeriodKind.ALL -> Unit
         }
@@ -139,21 +137,22 @@ class FolioViewModel(
     private val currentLedgerId: String get() = uiState.value.activeLedgerId
 
     fun switchLedger(ledgerId: String) = launch {
+        if (ledgerId != currentLedgerId) resetLedgerFilter()
         preferences.setActiveLedgerId(ledgerId)
-        val name = uiState.value.ledgers.firstOrNull { it.id == ledgerId }?.name
-        if (name != null) _toastEvent.value = UndoEvent("已切换至「$name」")
+        uiState.value.ledgers.firstOrNull { it.id == ledgerId }?.let { _toastEvent.value = UndoEvent("已切换至「${it.name}」") }
     }
 
     fun createLedger(name: String) = launchGuarded("新建账本失败") {
         val created = repo.createLedger(name)
+        quickEntryRepo.ensureDefaultTemplatesSeeded(created.id)
+        resetLedgerFilter()
         preferences.setActiveLedgerId(created.id)
         cloudSyncRepo.scheduleAutoSync()
         _toastEvent.value = UndoEvent("已创建并切换至「${created.name}」")
     }
 
     fun renameLedger(ledgerId: String, newName: String) = launchGuarded("修改账本名称失败") {
-        repo.renameLedger(ledgerId, newName)
-        cloudSyncRepo.scheduleAutoSync()
+        repo.renameLedger(ledgerId, newName); cloudSyncRepo.scheduleAutoSync()
         _toastEvent.value = UndoEvent("账本已更名为「${newName.trim()}」")
     }
 
@@ -161,7 +160,7 @@ class FolioViewModel(
         val targetName = uiState.value.ledgers.firstOrNull { it.id == ledgerId }?.name
         val fallback = uiState.value.ledgers.firstOrNull { it.id != ledgerId }?.id
         repo.deleteLedger(ledgerId)
-        if (currentLedgerId == ledgerId && fallback != null) preferences.setActiveLedgerId(fallback)
+        if (currentLedgerId == ledgerId && fallback != null) { resetLedgerFilter(); preferences.setActiveLedgerId(fallback) }
         cloudSyncRepo.scheduleAutoSync()
         _toastEvent.value = UndoEvent(if (targetName != null) "已删除账本「$targetName」" else "已删除账本")
     }
@@ -174,31 +173,33 @@ class FolioViewModel(
     fun setAnalyticsCalendarTab(showCalendar: Boolean) = launch { preferences.setAnalyticsCalendarTab(showCalendar) }
     fun setBudgetWarnPercent(percent: Int) = launch { preferences.setBudgetWarnPercent(percent) }
 
-    suspend fun createTag(name: String, colorHex: String): Result<TagModel> = runCatching {
-        val created = repo.createTag(name, colorHex)
-        cloudSyncRepo.scheduleAutoSync()
-        created
+    suspend fun createTag(name: String, colorHex: String): Result<TagModel> = runSuspendCatching {
+        repo.createTag(name, colorHex).also { cloudSyncRepo.scheduleAutoSync() }
     }
 
     fun commitTransactions(drafts: List<DraftTransaction>, rememberAccountId: String?, summaryText: String? = null, tagIds: List<String> = emptyList()) {
         if (drafts.isEmpty()) return
         launchGuarded("记录保存失败") {
             val ledgerId = currentLedgerId
-            val ids = drafts.map { repo.commitDraft(it.copy(ledgerId = ledgerId, paymentChannel = PaymentChannel.NONE), tagIds) }
+            val normalized = drafts.map { it.copy(ledgerId = ledgerId, paymentChannel = PaymentChannel.NONE) }
+            val ids = repo.commitDraftsBatch(normalized, tagIds)
             if (rememberAccountId != null) preferences.rememberPaymentDefaults(rememberAccountId)
             _lastInsertedTxId.value = ids.lastOrNull()
             cloudSyncRepo.scheduleAutoSync()
+            val message = summaryText?.takeIf { it.isNotBlank() }
+                ?: if (ids.size == 1) "已记录 1 笔账单" else "已记录 ${ids.size} 笔账单"
+            _toastEvent.value = UndoEvent(message, ids)
         }
     }
 
     fun undoEvent(event: UndoEvent) {
         if (event.undoTxIds.isEmpty()) return
-        launch {
+        launchGuarded("撤销失败") {
             if (event.isDeleteUndo) {
                 repo.restoreTransactionsBatch(event.undoTxIds)
                 _toastEvent.value = UndoEvent("已撤销删除")
             } else {
-                event.undoTxIds.forEach { repo.deleteTransaction(it) }
+                repo.deleteTransactionsBatch(event.undoTxIds)
                 _toastEvent.value = UndoEvent("已撤销刚才的记账")
             }
             cloudSyncRepo.scheduleAutoSync()
@@ -211,49 +212,19 @@ class FolioViewModel(
         _toastEvent.value = UndoEvent(if (!title.isNullOrBlank()) "已删除「$title」" else "已删除该笔记录", ids, true)
     }
 
-    fun updateTransaction(draft: DraftTransaction, tagIds: List<String>, onSuccess: () -> Unit = {}) {
-        launchGuarded("修改保存失败") {
-            repo.updateTransaction(draft, tagIds)
-            cloudSyncRepo.scheduleAutoSync()
-            _lastInsertedTxId.value = draft.id
-            _toastEvent.value = UndoEvent("已保存修改")
-            onSuccess()
-        }
+    fun updateTransaction(draft: DraftTransaction, tagIds: List<String>, onSuccess: () -> Unit = {}) = launchGuarded("修改保存失败") {
+        repo.updateTransaction(draft, tagIds); cloudSyncRepo.scheduleAutoSync()
+        _lastInsertedTxId.value = draft.id; _toastEvent.value = UndoEvent("已保存修改"); onSuccess()
     }
 
-    fun createRefund(original: TransactionItem, refundAmount: Money, targetAccountId: String, refundNote: String = "") {
-        val catId = original.primaryCategoryId ?: return
-        launchGuarded("退款失败") {
-            val refState = uiState.value.refundStates[original.id]
-            val validAmt = ClosedLoopEngine.validateRefundAmount(refState?.originalAmount ?: original.displayAmount.absolute, refState?.refundedAmount ?: Money.ZERO, refundAmount)
-            val draft = LedgerEngine.refund(currentLedgerId, System.currentTimeMillis(), targetAccountId, catId, validAmt, original.id, refundNote.ifBlank { "退款：${original.title}" })
-            val id = repo.commitDraft(draft)
-            cloudSyncRepo.scheduleAutoSync()
-            _toastEvent.value = UndoEvent("已记入退款 ${validAmt.format()}，已扣减原支出", listOf(id))
-        }
-    }
+    fun createRefund(original: TransactionItem, refundAmount: Money, targetAccountId: String, refundNote: String = "") =
+        launchGuarded("退款失败") { loopDelegate.createRefund(uiState.value, original, refundAmount, targetAccountId, refundNote) }
 
-    fun settleReimbursement(original: TransactionItem, settledAmount: Money, targetAssetId: String, shortfallCategoryId: String?) {
-        val remState = uiState.value.reimburseStates[original.id]
-        val recAccId = remState?.receivableAccountId ?: original.postings.firstOrNull { it.amount.isPositive }?.accountId ?: return
-        val remaining = remState?.remainingReceivable ?: original.postings.firstOrNull { it.amount.isPositive }?.amount ?: return
-        launchGuarded("报销入账失败") {
-            repo.settleReimbursement(original.id, recAccId, targetAssetId, remaining, settledAmount, shortfallCategoryId, "报销入账：${original.title}", currentLedgerId)
-            _toastEvent.value = UndoEvent("已记录报销入账")
-            cloudSyncRepo.scheduleAutoSync()
-        }
-    }
+    fun settleReimbursement(original: TransactionItem, settledAmount: Money, targetAssetId: String, shortfallCategoryId: String?) =
+        launchGuarded("报销入账失败") { loopDelegate.settleReimbursement(uiState.value, original, settledAmount, targetAssetId, shortfallCategoryId) }
 
-    fun settleReimbursementPartial(original: TransactionItem, receivedAmount: Money, targetAssetId: String) {
-        val remState = uiState.value.reimburseStates[original.id]
-        val recAccId = remState?.receivableAccountId ?: original.postings.firstOrNull { it.amount.isPositive }?.accountId ?: return
-        val remaining = remState?.remainingReceivable ?: original.postings.firstOrNull { it.amount.isPositive }?.amount ?: return
-        launchGuarded("报销入账失败") {
-            val status = repo.settleReimbursementPartial(original.id, recAccId, targetAssetId, remaining, receivedAmount, "部分报销：${original.title}", currentLedgerId)
-            cloudSyncRepo.scheduleAutoSync()
-            _toastEvent.value = UndoEvent(if (status == ReimburseStatus.SETTLED) "已全部回款并结清" else "已记录部分报销 ${receivedAmount.format()}")
-        }
-    }
+    fun settleReimbursementPartial(original: TransactionItem, receivedAmount: Money, targetAssetId: String) =
+        launchGuarded("报销入账失败") { loopDelegate.settleReimbursementPartial(uiState.value, original, receivedAmount, targetAssetId) }
 
     fun reconcileAccount(accountId: String, actualBalance: Money, note: String) = launchGuarded("修改余额失败") {
         val adjusted = repo.reconcileAccount(accountId, actualBalance, note.ifBlank { "余额调整" }, currentLedgerId)
@@ -262,20 +233,17 @@ class FolioViewModel(
     }
 
     fun archiveAccount(accountId: String, accountName: String) = launchGuarded("隐藏账户失败") {
-        repo.setAccountArchived(accountId, true)
-        cloudSyncRepo.scheduleAutoSync()
+        repo.setAccountArchived(accountId, true); cloudSyncRepo.scheduleAutoSync()
         _toastEvent.value = UndoEvent("已隐藏「$accountName」，历史流水不受影响")
     }
 
     fun unarchiveAccount(accountId: String, accountName: String) = launchGuarded("恢复账户失败") {
-        repo.setAccountArchived(accountId, false)
-        cloudSyncRepo.scheduleAutoSync()
+        repo.setAccountArchived(accountId, false); cloudSyncRepo.scheduleAutoSync()
         _toastEvent.value = UndoEvent("已恢复显示「$accountName」")
     }
 
     fun renameAccount(accountId: String, newName: String) = launchGuarded("修改名称失败") {
-        repo.renameAccount(accountId, newName)
-        cloudSyncRepo.scheduleAutoSync()
+        repo.renameAccount(accountId, newName); cloudSyncRepo.scheduleAutoSync()
         _toastEvent.value = UndoEvent("已更名为「${newName.trim()}」")
     }
 
@@ -293,95 +261,53 @@ class FolioViewModel(
     fun rebalanceBudget(allocation: BudgetRebalanceAllocation) = launchGuarded("调整预算分配失败") { budgetRepo.applyBudgetRebalance(allocation, currentLedgerId); cloudSyncRepo.scheduleAutoSync(); _toastEvent.value = UndoEvent("已调整 ${allocation.transferAmount.format()} 预算，本月总预算不变") }
     fun saveRecurringRule(input: SaveRecurringRuleInput) = launchGuarded("保存规则失败") { budgetRepo.saveRecurringRule(input, currentLedgerId); cloudSyncRepo.scheduleAutoSync(); _toastEvent.value = UndoEvent(if (input.id == null) "已添加固定支出「${input.name}」" else "已更新固定支出「${input.name}」") }
     fun deleteRecurringRule(id: String) = launch { budgetRepo.deleteRecurringRule(id); cloudSyncRepo.scheduleAutoSync(); _toastEvent.value = UndoEvent("已删除固定支出规则") }
+    fun confirmRecurring(occ: RecurringOccurrence) = launchGuarded("入账失败") { loopDelegate.confirmRecurring(occ, currentLedgerId) }
 
-    fun confirmRecurring(occ: RecurringOccurrence) = launchGuarded("入账失败") {
-        val txId = budgetRepo.confirmRecurringOccurrence(occ, currentLedgerId)
-        if (txId != null) { cloudSyncRepo.scheduleAutoSync(); _toastEvent.value = UndoEvent("已入账「${occ.rule.name}」${occ.rule.amount.format()}", listOf(txId)) }
-        else _toastEvent.value = UndoEvent("本月该笔固定支出已入账")
-    }
-
-    fun learnCategoryRule(keyword: String, categoryId: String) = launch { quickEntryRepo.learnCategoryRule(keyword, categoryId) }
-
+    fun learnCategoryRule(keyword: String, categoryId: String) = launch { quickEntryRepo.learnCategoryRule(keyword, categoryId, currentLedgerId) }
     fun saveQuickTemplate(label: String, amount: Money, categoryId: String, accountId: String?, existingId: String?) = launchGuarded("保存模板失败") {
-        quickEntryRepo.saveTemplate(label, amount, categoryId, accountId, false, existingId)
+        quickEntryRepo.saveTemplate(label, amount, categoryId, accountId, false, existingId, currentLedgerId)
         _toastEvent.value = UndoEvent(if (existingId == null) "已新增常用模板「$label」" else "已更新模板「$label」")
     }
+    fun deleteQuickTemplate(id: String) = launch { quickEntryRepo.deleteTemplate(id); _toastEvent.value = UndoEvent("已删除常用模板") }
 
-    fun deleteQuickTemplate(id: String) = launch {
-        quickEntryRepo.deleteTemplate(id)
-        _toastEvent.value = UndoEvent("已删除常用模板")
-    }
-
-    suspend fun exportPlainCsv(): ByteArray = transferRepo.exportPlainCsv(currentLedgerId)
-    suspend fun exportPlainJson(): ByteArray = transferRepo.exportPlainJson()
+    suspend fun exportPlainCsv(): ByteArray = syncBackup.exportPlainCsv(currentLedgerId)
+    suspend fun exportPlainJson(): ByteArray = syncBackup.exportPlainJson()
     suspend fun inspectImportFile(fileName: String, bytes: ByteArray, password: String?): BillImportResult =
-        transferRepo.inspectImportFile(fileName, bytes, password, uiState.value.prefs.lastAccountId, currentLedgerId)
+        syncBackup.inspectImportFile(fileName, bytes, password, uiState.value.prefs.lastAccountId, currentLedgerId)
     suspend fun applyColumnMapping(fileName: String, table: RawBillTable, mapping: BillColumnMapping): BillImportResult =
-        transferRepo.applyColumnMapping(fileName, table, mapping, uiState.value.prefs.lastAccountId, currentLedgerId)
+        syncBackup.applyColumnMapping(fileName, table, mapping, uiState.value.prefs.lastAccountId, currentLedgerId)
+    suspend fun commitImportedRows(rows: List<ParsedImportRow>, skipDuplicates: Boolean, autoZeroBalance: Boolean = false): Int =
+        syncBackup.commitImportedRows(rows, uiState.value.prefs.lastAccountId, skipDuplicates, autoZeroBalance, currentLedgerId)
 
-    suspend fun commitImportedRows(rows: List<ParsedImportRow>, skipDuplicates: Boolean, autoZeroBalance: Boolean = false): Int {
-        val count = transferRepo.commitImportedRows(rows, uiState.value.prefs.lastAccountId, skipDuplicates, autoZeroBalance, currentLedgerId)
-        if (count > 0) cloudSyncRepo.scheduleAutoSync()
-        val suffix = if (count > 0 && autoZeroBalance) "，涉及账户已自动归零" else ""
-        _toastEvent.value = UndoEvent(if (count > 0) "已成功导入 $count 笔账单$suffix" else "没有可导入的新账单")
-        return count
-    }
-
-    fun saveCloudSyncConfig(config: CloudSyncConfig) = cloudSyncRepo.saveConfig(config)
+    fun saveCloudSyncConfig(config: CloudSyncConfig): Result<Unit> = cloudSyncRepo.saveConfig(config)
     suspend fun testCloudConnection(config: CloudSyncConfig): CloudConnectionCheckResult = cloudSyncRepo.testConnection(config)
     fun triggerCloudBackup(config: CloudSyncConfig = cloudSyncState.value.config) = launch { runCloudBackup(config) }
-    suspend fun runCloudBackupWithResult(config: CloudSyncConfig, forceOverwrite: Boolean = false): Result<String> {
-        val result = cloudSyncRepo.backupNow(config, forceOverwrite = forceOverwrite)
-        result
-            .onSuccess { _toastEvent.value = UndoEvent("云端备份成功") }
-            .onFailure { err ->
-                if (err !is CloudSyncConflictException) {
-                    _toastEvent.value = UndoEvent(err.message ?: "云端备份失败")
-                }
-            }
-        return result
-    }
-    suspend fun runCloudBackup(config: CloudSyncConfig) {
-        runCloudBackupWithResult(config)
-    }
-    suspend fun restoreFromCloud(config: CloudSyncConfig) {
-        cloudSyncRepo.restoreLatest(config)
-            .onSuccess { _toastEvent.value = UndoEvent("已从云端恢复 ${it.txCount} 笔账单（已自动备份本地）") }
-            .onFailure { _toastEvent.value = UndoEvent(it.message ?: "云端恢复失败") }
-    }
-    suspend fun exportEncryptedBackup(passphrase: String): ByteArray = repo.exportEncryptedBackup(passphrase)
-    suspend fun importEncryptedBackup(blob: ByteArray, passphrase: String) {
-        repo.importEncryptedBackup(blob, passphrase)
-        _toastEvent.value = UndoEvent("加密备份已恢复")
-    }
-    suspend fun importPlainJsonBackup(bytes: ByteArray) {
-        repo.importPlainJsonBackup(bytes)
-        _toastEvent.value = UndoEvent("JSON 快照备份已恢复")
-    }
-    fun previewPlainJsonBackup(bytes: ByteArray): BackupPreviewInfo = repo.previewPlainJsonBackup(bytes)
-    fun previewEncryptedBackup(blob: ByteArray, passphrase: String): BackupPreviewInfo =
-        repo.previewEncryptedBackup(blob, passphrase)
-    suspend fun applyBackupSnapshot(snapshot: BackupSnapshot, successMessage: String) {
-        repo.applyVerifiedBackup(snapshot)
-        _toastEvent.value = UndoEvent(successMessage)
-    }
+    suspend fun runCloudBackupWithResult(config: CloudSyncConfig, forceOverwrite: Boolean = false): Result<String> = syncBackup.runCloudBackupWithResult(config, forceOverwrite)
+    suspend fun runCloudBackup(config: CloudSyncConfig) { runCloudBackupWithResult(config) }
+    suspend fun restoreFromCloud(config: CloudSyncConfig) = syncBackup.restoreFromCloud(config)
+    suspend fun exportEncryptedBackup(passphrase: String): ByteArray = syncBackup.exportEncryptedBackup(passphrase)
+    suspend fun importEncryptedBackup(blob: ByteArray, passphrase: String) = syncBackup.importEncryptedBackup(blob, passphrase)
+    suspend fun importPlainJsonBackup(bytes: ByteArray) = syncBackup.importPlainJsonBackup(bytes)
+    fun previewPlainJsonBackup(bytes: ByteArray): BackupPreviewInfo = syncBackup.previewPlainJsonBackup(bytes)
+    fun previewEncryptedBackup(blob: ByteArray, passphrase: String): BackupPreviewInfo = syncBackup.previewEncryptedBackup(blob, passphrase)
+    suspend fun applyBackupSnapshot(snapshot: BackupSnapshot, successMessage: String) = syncBackup.applyBackupSnapshot(snapshot, successMessage)
+    suspend fun listLocalSafetyBackups(): List<LocalSafetyBackupInfo> = syncBackup.listLocalSafetyBackups()
+    suspend fun previewLocalSafetyBackup(fileName: String): BackupPreviewInfo = syncBackup.previewLocalSafetyBackup(fileName)
+    suspend fun restoreLocalSafetyBackup(fileName: String): Result<LocalSafetyRestoreOutcome> = syncBackup.restoreLocalSafetyBackup(fileName)
 
-    fun saveAiConfig(config: AiConfig) = aiRepo.saveConfig(config)
+    fun saveAiConfig(config: AiConfig): Result<Unit> = aiRepo.saveConfig(config)
     suspend fun testAiConnection(config: AiConfig): AiConnectionResult = aiRepo.testConnection(config)
-    suspend fun parseLongTextWithAi(input: String): Result<AiParseResult> = runCatching {
+    suspend fun parseLongTextWithAi(input: String): Result<AiParseResult> = runSuspendCatching {
         aiRepo.parseLongText(input, uiState.value.accounts, uiState.value.prefs.lastAccountId)
     }
-    fun findRefundCandidates(item: AiDraftItem): List<RefundCandidate> =
-        aiRepo.findRefundCandidates(item, uiState.value.allTransactions)
+    fun findRefundCandidates(item: AiDraftItem): List<RefundCandidate> = aiRepo.findRefundCandidates(item, uiState.value.allTransactions)
 
     fun commitAiDrafts(items: List<AiDraftItem>) {
         if (items.isEmpty()) return
-        val state = uiState.value
-        val drafts = aiRepo.buildDraftTransactions(items, state.accounts, state.prefs.lastAccountId, ledgerId = state.activeLedgerId)
-        if (drafts.isEmpty()) { _toastEvent.value = UndoEvent("没有可入账的有效草稿"); return }
-        val totalMinor = items.sumOf { it.amount.minor }
-        val summary = if (drafts.size == 1) "AI 草稿已入账 ${Money(totalMinor).format()}" else "已批量入账 ${drafts.size} 笔 AI 草稿"
-        commitTransactions(drafts, items.firstOrNull()?.accountId, summary)
+        when (val plan = prepareAiDraftCommit(items, uiState.value)) {
+            is AiDraftCommitPlan.Error -> _toastEvent.value = UndoEvent(plan.message)
+            is AiDraftCommitPlan.Ready -> commitTransactions(plan.drafts, plan.rememberAccountId, plan.summaryText)
+        }
     }
 
     fun buildMarkdownReviewSummary(isYear: Boolean): String {
@@ -391,7 +317,7 @@ class FolioViewModel(
 
     private fun launch(block: suspend () -> Unit) { viewModelScope.launch { block() } }
     private fun launchGuarded(fallbackError: String, block: suspend () -> Unit) {
-        viewModelScope.launch { runCatching { block() }.onFailure { _toastEvent.value = UndoEvent(it.message ?: fallbackError) } }
+        viewModelScope.launch { runSuspendCatching { block() }.onFailure { _toastEvent.value = UndoEvent(it.message ?: fallbackError) } }
     }
 
     class Factory(

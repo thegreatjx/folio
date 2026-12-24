@@ -1,7 +1,8 @@
 package app.folio.core.ledger.transfer
 
+import app.folio.core.ledger.sync.BoundedIo
+import app.folio.core.ledger.sync.PayloadTooLargeException
 import java.io.ByteArrayInputStream
-import java.io.FilterInputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.SAXParserFactory
@@ -68,7 +69,11 @@ object XlsxStreamReader {
     fun readFirstSheet(
         bytes: ByteArray,
         xmlReader: BillXmlReader = SaxBillXmlReader(),
+        maxEntryBytes: Long = BoundedIo.MAX_BILL_IMPORT_BYTES,
     ): RawBillTable {
+        if (bytes.size.toLong() > maxEntryBytes) {
+            throw PayloadTooLargeException(maxEntryBytes, BoundedIo.limitExceededMessage(maxEntryBytes, "XLSX 账单文件"))
+        }
         val sharedStrings = ArrayList<String>()
         var is1904 = false
         val customDateFmtIds = HashSet<Int>()
@@ -80,16 +85,29 @@ object XlsxStreamReader {
             var entry = zis.nextEntry
             while (entry != null) {
                 val lower = entry.name.lowercase()
+                val declared = entry.size.takeIf { it >= 0L }
                 when {
-                    lower == "xl/sharedstrings.xml" -> parseSharedStrings(NonClosingInputStream(zis), xmlReader, sharedStrings)
-                    lower == "xl/workbook.xml" -> is1904 = parseWorkbookIs1904(NonClosingInputStream(zis), xmlReader)
-                    lower == "xl/styles.xml" -> parseStyles(NonClosingInputStream(zis), xmlReader, customDateFmtIds, cellXfNumFmtIds)
+                    lower == "xl/sharedstrings.xml" -> parseSharedStrings(
+                        BoundedIo.limitInputStream(zis, maxEntryBytes, label = "XLSX 共享字符串表"),
+                        xmlReader,
+                        sharedStrings,
+                    )
+                    lower == "xl/workbook.xml" -> is1904 = parseWorkbookIs1904(
+                        BoundedIo.limitInputStream(zis, maxEntryBytes, label = "XLSX 工作簿配置"),
+                        xmlReader,
+                    )
+                    lower == "xl/styles.xml" -> parseStyles(
+                        BoundedIo.limitInputStream(zis, maxEntryBytes, label = "XLSX 样式表"),
+                        xmlReader,
+                        customDateFmtIds,
+                        cellXfNumFmtIds,
+                    )
                     lower == "xl/worksheets/sheet1.xml" -> {
-                        sheetBytes = zis.readBytes()
+                        sheetBytes = BoundedIo.readBytesLimited(zis, maxEntryBytes, declaredLength = declared, label = "XLSX 工作表")
                         sheetEntryName = entry.name
                     }
                     sheetBytes == null && lower.startsWith("xl/worksheets/") && lower.endsWith(".xml") -> {
-                        sheetBytes = zis.readBytes()
+                        sheetBytes = BoundedIo.readBytesLimited(zis, maxEntryBytes, declaredLength = declared, label = "XLSX 工作表")
                         sheetEntryName = entry.name
                     }
                 }
@@ -303,9 +321,5 @@ object XlsxStreamReader {
         val clean = stripped.toString()
         if (clean.isEmpty() || clean == "general") return false
         return clean.any { it == 'y' || it == 'd' || it == 'h' || it == 's' } || clean.contains("m/") || clean.contains("/m")
-    }
-
-    private class NonClosingInputStream(input: InputStream) : FilterInputStream(input) {
-        override fun close() = Unit
     }
 }

@@ -8,20 +8,23 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface QuickEntryDao {
-    @Query("SELECT * FROM category_rules ORDER BY hit_count DESC, updated_at DESC")
-    fun observeCategoryRules(): Flow<List<CategoryRuleEntity>>
+    @Query("SELECT * FROM category_rules WHERE ledger_id = :ledgerId ORDER BY hit_count DESC, updated_at DESC")
+    fun observeCategoryRules(ledgerId: String): Flow<List<CategoryRuleEntity>>
 
-    @Query("SELECT * FROM category_rules WHERE keyword = :keyword LIMIT 1")
-    suspend fun findCategoryRule(keyword: String): CategoryRuleEntity?
+    @Query("SELECT * FROM category_rules WHERE ledger_id = :ledgerId ORDER BY hit_count DESC, updated_at DESC")
+    suspend fun getCategoryRules(ledgerId: String): List<CategoryRuleEntity>
+
+    @Query("SELECT * FROM category_rules WHERE ledger_id = :ledgerId AND keyword = :keyword LIMIT 1")
+    suspend fun findCategoryRule(ledgerId: String, keyword: String): CategoryRuleEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCategoryRule(rule: CategoryRuleEntity)
 
-    @Query("SELECT * FROM quick_templates ORDER BY sort_order ASC, updated_at ASC")
-    fun observeQuickTemplates(): Flow<List<QuickTemplateEntity>>
+    @Query("SELECT * FROM quick_templates WHERE ledger_id = :ledgerId ORDER BY sort_order ASC, updated_at ASC")
+    fun observeQuickTemplates(ledgerId: String): Flow<List<QuickTemplateEntity>>
 
-    @Query("SELECT COUNT(*) FROM quick_templates")
-    suspend fun countQuickTemplates(): Int
+    @Query("SELECT COUNT(*) FROM quick_templates WHERE ledger_id = :ledgerId")
+    suspend fun countQuickTemplates(ledgerId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQuickTemplate(template: QuickTemplateEntity)

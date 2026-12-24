@@ -58,6 +58,7 @@ fun TransactionEditorSheet(
     categoryRules: List<ParserCategoryRule>,
     quickTemplates: List<QuickTemplateModel>,
     defaultAccountId: String,
+    ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
     initialTabOverride: Int? = null,
     initialSpecialAction: String? = null,
     initialAccountOverride: String? = null,
@@ -80,7 +81,7 @@ fun TransactionEditorSheet(
     val textFocusRequester = remember { FocusRequester() }
     var today by remember { mutableStateOf(LocalDate.now()) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val catalog = remember(accounts) { buildEditorCatalog(accounts) }
+    val catalog = remember(accounts, ledgerId) { buildEditorCatalog(accounts, ledgerId) }
     val tabLabels = remember { EditorTab.entries.map { it.label } }
     fun confirmHaptic() {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.KEYBOARD_TAP
@@ -95,6 +96,8 @@ fun TransactionEditorSheet(
     var specialAction by remember { mutableStateOf(SpecialAction.entries.firstOrNull { it.name == initialSpecialAction } ?: SpecialAction.REPAYMENT) }
     var smartText by remember { mutableStateOf("") }
     val parsedEntries = remember { mutableStateListOf<ParsedEntry>() }
+    var displayedKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    var smartOverrides by remember { mutableStateOf(SmartPreviewOverrides()) }
     var parsedForText by remember { mutableStateOf("") }
     var aiParsing by remember { mutableStateOf(false) }
     var forceLocalPreview by remember(smartText) { mutableStateOf(false) }
@@ -166,32 +169,53 @@ fun TransactionEditorSheet(
     }
     val isTakeoverMode = aiSignal.tier == AiRoutingTier.TAKEOVER && !forceLocalPreview
     val showSoftReviewPill = aiSignal.tier == AiRoutingTier.SOFT_REVIEW || (aiSignal.tier == AiRoutingTier.TAKEOVER && forceLocalPreview)
-    LaunchedEffect(smartText, catalog.parserAccountHints, catalog.parserCategoryHints, categoryRules, today) {
-        if (smartText.isBlank()) { parsedEntries.clear(); parsedForText = ""; return@LaunchedEffect }
+    LaunchedEffect(smartText, catalog.parserAccountHints, catalog.parserCategoryHints, categoryRules, today, ledgerId) {
+        if (smartText.isBlank()) { parsedEntries.clear(); displayedKeys = emptyList(); parsedForText = ""; return@LaunchedEffect }
+        val textSnapshot = smartText
         delay(80L)
-        val parsed = withContext(Dispatchers.Default) { SmartInputParser.parse(smartText, catalog.parserAccountHints, catalog.parserCategoryHints, primaryAccountId, today, categoryRules) }
-        parsedEntries.clear(); parsedEntries.addAll(parsed); parsedForText = smartText
+        val parsed = withContext(Dispatchers.Default) { SmartInputParser.parse(textSnapshot, catalog.parserAccountHints, catalog.parserCategoryHints, primaryAccountId, today, categoryRules) }
+        if (smartText != textSnapshot) return@LaunchedEffect
+        val (merged, keys) = smartOverrides.mergeWithKeys(parsed)
+        parsedEntries.clear(); parsedEntries.addAll(merged); displayedKeys = keys; parsedForText = textSnapshot
     }
 
     fun submitLocalSmart(closeAfter: Boolean) {
+        if (smartText.isBlank() || parsedForText != smartText) {
+            errorMsg = "文本已修改，正在重新识别最新内容，请稍候再保存"
+            return
+        }
         if (parsedEntries.isEmpty() || parsedEntries.none { it.amount?.isPositive == true }) {
             errorMsg = "未识别到金额，请试试「打车 13 元」"
             return
         }
-        val valid = parsedEntries.mapNotNull { e ->
-            val amt = e.amount?.takeIf { it.isPositive } ?: return@mapNotNull null
+        val drafts = ArrayList<DraftTransaction>(parsedEntries.size)
+        var failure: String? = null
+        for ((idx, e) in parsedEntries.withIndex()) {
+            val amt = e.amount?.takeIf { it.isPositive }
+            if (amt == null) {
+                failure = "第 ${idx + 1} 笔未识别到有效金额，请检查后再保存"
+                break
+            }
             val ts = if (e.date == today) System.currentTimeMillis() else e.date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            runCatching { catalog.buildEditorDraft(e.kind, amt, ts, e.accountId ?: primaryAccountId, e.toAccountId, e.categoryId, selectedExpenseCatId, selectedIncomeCatId, targetAccountId, e.note) }.getOrNull()?.let { e to it }
+            try {
+                drafts.add(catalog.buildEditorDraft(e.kind, amt, ts, e.accountId.orEmpty(), e.toAccountId, e.categoryId, selectedExpenseCatId, selectedIncomeCatId, e.note))
+            } catch (err: Exception) {
+                failure = "第 ${idx + 1} 笔：${err.message ?: "缺少必要信息，请检查账户与分类"}"
+                break
+            }
         }
-        if (valid.size < parsedEntries.size) {
-            errorMsg = "有 ${parsedEntries.size - valid.size} 条未识别出有效金额或缺少必要信息，请检查后再保存"
+        if (failure != null || drafts.size != parsedEntries.size) {
+            errorMsg = failure ?: "有账单缺少必要信息，请检查后再保存"
             return
         }
         errorMsg = null; confirmHaptic()
-        val first = valid.first().first
-        val summary = if (valid.size == 1) "已记 ${first.note.ifBlank { first.categoryName ?: "账单" }} ${first.amount?.format().orEmpty()}" else "已记 ${valid.size} 笔 · 合计 ${Money(valid.sumOf { it.first.amount?.minor ?: 0L }).format()}"
-        onCommit(valid.map { it.second }, first.accountId, summary, closeAfter, emptyList())
-        if (!closeAfter) { savedBannerText = "✓ $summary"; smartText = ""; parsedEntries.clear() }
+        val first = parsedEntries.first()
+        val summary = if (drafts.size == 1) "已记 ${first.note.ifBlank { first.categoryName ?: "账单" }} ${first.amount?.format().orEmpty()}" else "已记 ${drafts.size} 笔 · 合计 ${Money(parsedEntries.sumOf { it.amount?.minor ?: 0L }).format()}"
+        onCommit(drafts, first.accountId, summary, closeAfter, emptyList())
+        if (!closeAfter) {
+            savedBannerText = "✓ $summary"
+            smartText = ""; parsedEntries.clear(); displayedKeys = emptyList(); parsedForText = ""; smartOverrides = SmartPreviewOverrides()
+        }
     }
 
     fun triggerAiParse() {
@@ -221,7 +245,7 @@ fun TransactionEditorSheet(
             }
             val fee = if (currentTab == EditorTab.TRANSFER) Money.parse(extraFeeInput) ?: Money.ZERO else Money.ZERO
             val entryDiscount = if (currentTab == EditorTab.EXPENSE && !isReimbursePending) discount else Money.ZERO
-            val draft = catalog.buildEditorDraft(kind, validAmount, ts, primaryAccountId, toAcc, catId, selectedExpenseCatId, selectedIncomeCatId, targetAccountId, note, entryDiscount, fee, aaPeopleCount)
+            val draft = catalog.buildEditorDraft(kind, validAmount, ts, primaryAccountId, toAcc, catId, selectedExpenseCatId, selectedIncomeCatId, note, entryDiscount, fee, aaPeopleCount)
             confirmHaptic()
             val label = when (currentTab) {
                 EditorTab.EXPENSE -> if (isReimbursePending) "待报销" else catalog.accountMap[selectedExpenseCatId]?.name ?: "支出"
@@ -245,22 +269,48 @@ fun TransactionEditorSheet(
         }
         if (composerMode == ComposerMode.TEXT) {
             EditorQuickTextPane(
-                smartText, { smartText = it; errorMsg = null }, textFocusRequester, parsedEntries, catalog.accountMap,
+                smartText, {
+                    smartText = it; parsedEntries.clear(); displayedKeys = emptyList(); parsedForText = ""
+                    smartOverrides = SmartPreviewOverrides(); errorMsg = null
+                }, textFocusRequester, parsedEntries, catalog.accountMap,
                 catalog.expenseCategories, catalog.incomeCategories, catalog.fundingAccounts, quickTemplates, today,
                 isTakeoverMode, showSoftReviewPill, aiParsing, errorMsg, { forceLocalPreview = true }, ::triggerAiParse,
                 onApplyTemplate = { tpl ->
-                    val accId = tpl.accountId ?: primaryAccountId
-                    val draft = if (tpl.isIncome) LedgerEngine.income(SeedData.DEFAULT_LEDGER_ID, System.currentTimeMillis(), accId, tpl.categoryId, tpl.amount, note = tpl.label)
-                    else LedgerEngine.expense(SeedData.DEFAULT_LEDGER_ID, System.currentTimeMillis(), accId, tpl.categoryId, tpl.amount, note = tpl.label)
-                    onCommit(listOf(draft), accId, "已记 ${tpl.label} ${tpl.amount.format()}", true, emptyList())
+                    runCatching {
+                        val accId = tpl.accountId ?: primaryAccountId
+                        val draft = if (tpl.isIncome) LedgerEngine.income(ledgerId, System.currentTimeMillis(), accId, tpl.categoryId, tpl.amount, note = tpl.label)
+                        else LedgerEngine.expense(ledgerId, System.currentTimeMillis(), accId, tpl.categoryId, tpl.amount, note = tpl.label)
+                        onCommit(listOf(draft), accId, "已记 ${tpl.label} ${tpl.amount.format()}", true, emptyList())
+                    }.onFailure { errorMsg = it.message ?: "模板账户或分类已失效，请编辑模板后再使用" }
                 },
                 onAddTemplate = { editingTemplate = null; showTemplateEditor = true },
                 onEditTemplate = { editingTemplate = it; showTemplateEditor = true },
                 onLearnCategoryRule = onLearnCategoryRule,
-                onSwitchToAa = { entry -> selectedTabIndex = EditorTab.SPECIAL.ordinal; specialAction = SpecialAction.AA; entry.amount?.let { exprState.value = it.formatPlainInput() }; note = entry.note; composerMode = ComposerMode.KEYPAD },
+                onSwitchToAa = { entry ->
+                    selectedTabIndex = EditorTab.SPECIAL.ordinal; specialAction = SpecialAction.AA
+                    entry.categoryId?.takeIf { catalog.accountMap[it]?.type == AccountType.EXPENSE }?.let { selectedExpenseCatId = it }
+                    entry.accountId?.takeIf { id -> catalog.fundingAccounts.any { it.id == id } }?.let { primaryAccountId = it }
+                    entry.amount?.let { exprState.value = it.formatPlainInput() }; note = entry.note; composerMode = ComposerMode.KEYPAD
+                },
                 onSwitchToKeypad = { composerMode = ComposerMode.KEYPAD; onComposerModeChange(ComposerMode.KEYPAD) },
                 onSubmitSmart = { closeAfter -> if (isTakeoverMode) triggerAiParse() else submitLocalSmart(closeAfter) },
                 subcategoriesByParent = catalog.subcategoriesByParent,
+                canSubmitSmart = parsedForText == smartText && smartText.isNotBlank(),
+                onEntryEdited = { idx, updated, change ->
+                    val key = displayedKeys.getOrNull(idx)
+                    smartOverrides = smartOverrides.withEdit(key, updated, change)
+                    if (idx in parsedEntries.indices) parsedEntries[idx] = updated
+                    errorMsg = null
+                },
+                onRemoveEntry = { idx ->
+                    if (idx in parsedEntries.indices) {
+                        val key = displayedKeys.getOrNull(idx)
+                        smartOverrides = smartOverrides.withRemoval(key)
+                        parsedEntries.removeAt(idx)
+                        displayedKeys = displayedKeys.filterIndexed { i, _ -> i != idx }
+                        errorMsg = null
+                    }
+                },
             )
         } else {
             val amountColor = when (currentTab) { EditorTab.INCOME -> colors.income; EditorTab.TRANSFER -> colors.transfer; else -> colors.inkPrimary }
@@ -283,6 +333,10 @@ fun TransactionEditorSheet(
                         },
                         onPrimaryChange = { primaryAccountId = it }, onTargetChange = { targetAccountId = it },
                         onFillRepayment = { exprState.value = it.formatPlainInput() }, onAaPeopleChange = { aaPeopleCount = it },
+                        expenseCategories = catalog.expenseCategories,
+                        subcategoriesByParent = catalog.subcategoriesByParent,
+                        selectedExpenseCatId = selectedExpenseCatId,
+                        onExpenseCatChange = { selectedExpenseCatId = it },
                     )
                 }
             }
@@ -345,7 +399,15 @@ fun TransactionEditorSheet(
         )
     }
     EditorMetaSheetHost(showDateTimeSheet, { showDateTimeSheet = false }, chosenDateTime, { chosenDateTime = it; showDateTimeSheet = false }, showTagSheet, tags, selectedTagIds, { id -> selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id }, onCreateTag, { showTagSheet = false }, showDiscountSheet, discount, { showDiscountSheet = false }, { discount = it }, showAccountSheet, catalog.fundingAccounts, primaryAccountId, { primaryAccountId = it }, { showAccountSheet = false })
-    if (showTemplateEditor) QuickTemplateEditorSheet(editingTemplate, catalog.expenseCategories, catalog.fundingAccounts, { showTemplateEditor = false; editingTemplate = null }, onSaveTemplate, onDeleteTemplate)
+    if (showTemplateEditor) QuickTemplateEditorSheet(
+        editing = editingTemplate,
+        expenseCategories = catalog.expenseCategories,
+        fundingAccounts = catalog.fundingAccounts,
+        onDismiss = { showTemplateEditor = false; editingTemplate = null },
+        onSave = onSaveTemplate,
+        onDelete = onDeleteTemplate,
+        subcategoriesByParent = catalog.subcategoriesByParent,
+    )
 }
 
 @Composable

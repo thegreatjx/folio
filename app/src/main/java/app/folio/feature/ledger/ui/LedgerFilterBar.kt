@@ -91,7 +91,11 @@ fun LedgerFilterPanel(
     val selectedAccName = remember(filter.accountId, accounts) {
         accounts.firstOrNull { it.id == filter.accountId }?.name
     }
-    val catLabel = if (filter.categoryIds.isEmpty()) "分类" else "分类(${filter.categoryIds.size})"
+    val catLabel = when {
+        filter.categoryIds.isEmpty() -> "分类"
+        filter.categoryIds.size == 1 -> accounts.firstOrNull { it.id == filter.categoryIds.first() }?.name ?: "分类(1)"
+        else -> "分类(${filter.categoryIds.size})"
+    }
     val tagLabel = if (filter.tagIds.isEmpty()) "标签" else "标签(${filter.tagIds.size})"
     val accLabel = selectedAccName ?: "账户"
 
@@ -204,17 +208,37 @@ private fun CategoryFilterSheet(
 ) {
     val colors = LocalFolioColors.current
     val categories = remember(accounts) { accounts.filter { (it.type == AccountType.EXPENSE || it.type == AccountType.INCOME) && it.parentId == null } }
+    val subsByParent = remember(accounts) {
+        accounts.filter { (it.type == AccountType.EXPENSE || it.type == AccountType.INCOME) && it.parentId != null }
+            .sortedBy { it.sortOrder }
+            .groupBy { it.parentId.orEmpty() }
+    }
     var draft by remember(selectedIds) { mutableStateOf(selectedIds) }
 
-    FolioBottomSheet(onDismiss) {
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("筛选分类", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
             FilterPill("清空", false, { draft = emptySet() })
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+        Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
             categories.forEach { cat ->
                 val checked = cat.id in draft
-                FilterPill(cat.name, checked, { draft = if (checked) draft - cat.id else draft + cat.id })
+                val subs = subsByParent[cat.id].orEmpty()
+                Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                    FilterPill(cat.name, checked, { draft = if (checked) draft - cat.id else draft + cat.id })
+                    if (subs.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(start = FolioSpacing.md),
+                        ) {
+                            subs.forEach { sub ->
+                                val subChecked = sub.id in draft
+                                FilterPill(sub.name, subChecked, { draft = if (subChecked) draft - sub.id else draft + sub.id })
+                            }
+                        }
+                    }
+                }
             }
         }
         PrimaryActionButton("应用筛选", { onApply(draft) }, Modifier.fillMaxWidth())

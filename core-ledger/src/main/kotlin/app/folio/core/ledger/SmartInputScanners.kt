@@ -1,17 +1,9 @@
 package app.folio.core.ledger
 
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.temporal.TemporalAdjusters
-
-internal class DateHit(val date: LocalDate, val start: Int, val end: Int)
 
 internal object SmartInputScanners {
 
-    private val relativeDateOffsets = longArrayOf(-3L, -2L, -1L, -1L, -1L, 0L, 0L, 0L, 0L, 0L)
-    private val relativeDateTable = FastKeywordTable(
-        listOf("大前天", "前天", "昨晚", "昨天", "昨日", "今天", "今日", "今晚", "早上", "刚才").mapIndexed { i, w -> w to i }
-    )
     private val POW10 = longArrayOf(1L, 10L, 100L, 1_000L, 10_000L)
 
     private val tlMinor = ThreadLocal.withInitial { LongArray(1) }
@@ -19,16 +11,25 @@ internal object SmartInputScanners {
         get() = tlMinor.get()[0]
         set(v) { tlMinor.get()[0] = v }
 
+    fun extractDateRange(text: String, today: LocalDate): DateHit? =
+        SmartInputDateScanner.extractDateRange(text, today)
+
+    fun scanProtectedDateEnd(s: String, start: Int): Int =
+        SmartInputDateScanner.scanProtectedDateEnd(s, start)
+
     fun scanNumericEnd(s: String, startPos: Int): Int {
         val len = s.length
         var i = startPos
         if (i > 0 && (s[i - 1] in '0'..'9' || s[i - 1] == '.')) return -1
+        var hasCurrencyPrefix = false
         if (s[i] == '+') {
+            hasCurrencyPrefix = true
             i++
             while (i < len && s[i] <= ' ') i++
             if (i >= len) return -1
         }
         if (s[i] == '¥' || s[i] == '￥') {
+            hasCurrencyPrefix = true
             i++
             while (i < len && s[i] <= ' ') i++
             if (i >= len || s[i] !in '0'..'9') return -1
@@ -49,7 +50,7 @@ internal object SmartInputScanners {
                 sawDot = true
                 i++
                 while (i < len && s[i] in '0'..'9') {
-                    if (++fracDigits > 2) return -1
+                    if (++fracDigits > 4) return -1
                     fracPart = fracPart * 10L + (s[i] - '0')
                     i++
                 }
@@ -61,18 +62,21 @@ internal object SmartInputScanners {
         var j = i
         while (j < len && s[j] <= ' ') j++
         var mult = 1L
+        var div = 1L
+        var hasCurrencyUnit = false
         if (j < len) when (s[j]) {
-            '万', 'w', 'W' -> { mult = 10_000L; j++; end = j }
-            '千', 'k', 'K' -> { mult = 1_000L; j++; end = j }
+            '万' -> { mult = 10_000L; j++; end = j; hasCurrencyUnit = true }
+            '千' -> { mult = 1_000L; j++; end = j; hasCurrencyUnit = true }
+            'w', 'W' -> if (j + 1 >= len || !isAsciiLetter(s[j + 1])) { mult = 10_000L; j++; end = j; hasCurrencyUnit = true }
+            'k', 'K' -> if (j + 1 >= len || !isAsciiLetter(s[j + 1])) { mult = 1_000L; j++; end = j; hasCurrencyUnit = true }
         }
         var k = j
         while (k < len && s[k] <= ' ') k++
-        var maoMinor = 0L
+        var subMinor = 0L
         if (k < len) {
             val u2 = s[k]
-            if (u2 == '元') {
-                end = k + 1
-            } else if (u2 == '块') {
+            if (u2 == '元' || u2 == '块') {
+                hasCurrencyUnit = true
                 end = k + 1
                 var mPos = k + 1
                 while (mPos < len && s[mPos] <= ' ') mPos++
@@ -86,23 +90,49 @@ internal object SmartInputScanners {
                         mPos++
                     }
                     if (mPos >= len || (s[mPos] !in '0'..'9' && s[mPos] != '.')) {
-                        if (!sawDot && mult == 1L) maoMinor = if (mDigits == 1) mVal * 1_000L else mVal * 100L
                         var mEnd = mPos
                         while (mEnd < len && s[mEnd] <= ' ') mEnd++
-                        end = if (mEnd < len && s[mEnd] == '毛') mEnd + 1 else mPos
-                    } else end = mStart
+                        val hasJiaoUnit = mEnd < len && (s[mEnd] == '毛' || s[mEnd] == '角')
+                        if (u2 == '块' || hasJiaoUnit) {
+                            if (!sawDot && mult == 1L) subMinor = if (mDigits == 1) mVal * 1_000L else mVal * 100L
+                            end = if (hasJiaoUnit) mEnd + 1 else mPos
+                        }
+                    } else if (u2 == '块') {
+                        end = mStart
+                    }
                 }
-            } else if ((u2 == 'r' || u2 == 'R') && k + 2 < len && (s[k + 1] == 'm' || s[k + 1] == 'M') && (s[k + 2] == 'b' || s[k + 2] == 'B')) {
+            } else if (mult == 1L && isJiaoUnitAt(s, k)) {
+                hasCurrencyUnit = true
+                div = 10L
+                end = k + 1
+                if (!sawDot && end + 1 < len && s[end] in '0'..'9' && s[end + 1] == '分') {
+                    subMinor = (s[end] - '0').toLong() * 100L
+                    end += 2
+                }
+                if (end < len && s[end] == '钱') end++
+            } else if (mult == 1L && isFenUnitAt(s, k)) {
+                hasCurrencyUnit = true
+                div = 100L
+                end = k + 1
+                if (end < len && s[end] == '钱') end++
+            } else if ((u2 == 'r' || u2 == 'R') && k + 2 < len &&
+                (s[k + 1] == 'm' || s[k + 1] == 'M') && (s[k + 2] == 'b' || s[k + 2] == 'B')
+            ) {
+                hasCurrencyUnit = true
                 end = k + 3
             }
         }
         if (end < len && (s[end] in '0'..'9' || s[end] == '.')) return -1
+        if (!hasCurrencyPrefix && !hasCurrencyUnit && isNonAmountUnitAt(s, end)) return -1
+
         var minor = intPart * Money.SCALE + fracPart * POW10[4 - fracDigits]
         if (mult != 1L) {
             if (minor > Long.MAX_VALUE / mult) { lastScannedMinor = 0L; return end }
             minor *= mult
+        } else if (div != 1L) {
+            minor /= div
         }
-        lastScannedMinor = minor + maoMinor
+        lastScannedMinor = minor + subMinor
         return end
     }
 
@@ -113,83 +143,60 @@ internal object SmartInputScanners {
         val numEnd = i
         if (numEnd == startPos) return -1
         while (i < len && s[i] <= ' ') i++
-        if (i >= len || (s[i] != '块' && s[i] != '元')) return -1
+        if (i >= len) return -1
+        val unit = s[i]
+        val div: Long
+        var end: Int
+        when {
+            unit == '块' || unit == '元' -> { div = 1L; end = i + 1 }
+            isJiaoUnitAt(s, i) -> {
+                div = 10L
+                end = i + 1
+                if (end < len && s[end] == '钱') end++
+            }
+            unit == '分' && i + 1 < len && s[i + 1] == '钱' -> {
+                div = 100L
+                end = i + 2
+            }
+            else -> return -1
+        }
         val minor = parseChineseNumber(s, startPos, numEnd) ?: return -1
-        lastScannedMinor = minor
-        return i + 1
+        val scaled = minor / div
+        if (scaled <= 0L) return -1
+        lastScannedMinor = scaled
+        return end
     }
 
     fun isChineseNumChar(ch: Char): Boolean = ch == '零' || ch == '一' || ch == '二' || ch == '两' || ch == '三' ||
         ch == '四' || ch == '五' || ch == '六' || ch == '七' || ch == '八' || ch == '九' || ch == '十' ||
         ch == '百' || ch == '千' || ch == '万' || ch == '点'
 
-    fun extractDateRange(text: String, today: LocalDate): DateHit? {
-        val len = text.length
-        var mIdx = -1
-        var hIdx = -1
-        var hasRel = false
-        var hasWk = false
-        for (i in 0 until len) {
-            when (text[i]) {
-                '月' -> if (mIdx < 0) mIdx = i
-                '号' -> if (hIdx < 0) hIdx = i
-                '周', '星' -> hasWk = true
-                '大', '前', '昨', '今', '早', '刚' -> hasRel = true
-            }
+    fun isNonAmountUnitAt(s: String, pos: Int): Boolean {
+        if (pos < 0 || pos >= s.length) return false
+        return when (s[pos]) {
+            '杯', '份', '个', '瓶', '张', '件', '盒', '袋', '次', '天', '人', '斤', '支',
+            '年', '月', '日', '号', -> true
+            '分' -> pos + 1 < s.length && (s[pos + 1] == '钟' || s[pos + 1] == '期')
+            '小' -> pos + 1 < s.length && s[pos + 1] == '时'
+            '公' -> pos + 1 < s.length && (s[pos + 1] == '里' || s[pos + 1] == '斤')
+            else -> false
         }
-        if (mIdx > 0 && text[mIdx - 1] in '0'..'9') {
-            var mStart = mIdx - 1
-            if (mStart > 0 && text[mStart - 1] in '0'..'9') mStart--
-            var dEnd = mIdx + 1
-            if (dEnd < len && text[dEnd] in '0'..'9') {
-                dEnd++
-                if (dEnd < len && text[dEnd] in '0'..'9') dEnd++
-                val month = parseSmallInt(text, mStart, mIdx).coerceIn(1, 12)
-                val day = parseSmallInt(text, mIdx + 1, dEnd).coerceIn(1, LocalDate.of(today.year, month, 1).lengthOfMonth())
-                val fullEnd = if (dEnd < len && (text[dEnd] == '日' || text[dEnd] == '号')) dEnd + 1 else dEnd
-                return DateHit(LocalDate.of(today.year, month, day), mStart, fullEnd)
-            }
-        }
-        if (hasRel) {
-            val packed = relativeDateTable.matchPosAndEntry(text)
-            if (packed >= 0) {
-                val idx = packed ushr 16
-                val entry = packed and 0xFFFF
-                val w = relativeDateTable.keywordAt(entry)
-                return DateHit(today.plusDays(relativeDateOffsets[relativeDateTable.valueAt(entry)]), idx, idx + w.length)
-            }
-        }
-        if (hasWk) {
-            for (i in 0 until len - 1) {
-                val dp = when {
-                    text[i] == '周' -> i + 1
-                    text[i] == '星' && i + 2 < len && text[i + 1] == '期' -> i + 2
-                    else -> -1
-                }
-                if (dp in 1 until len) {
-                    val dow = when (text[dp]) {
-                        '一' -> DayOfWeek.MONDAY; '二' -> DayOfWeek.TUESDAY; '三' -> DayOfWeek.WEDNESDAY
-                        '四' -> DayOfWeek.THURSDAY; '五' -> DayOfWeek.FRIDAY; '六' -> DayOfWeek.SATURDAY
-                        '日', '天' -> DayOfWeek.SUNDAY; else -> null
-                    }
-                    if (dow != null) {
-                        val isLast = i > 0 && text[i - 1] == '上'
-                        var target = today.with(TemporalAdjusters.previousOrSame(dow))
-                        if (isLast) target = target.minusWeeks(1)
-                        return DateHit(target, if (isLast) i - 1 else i, dp + 1)
-                    }
-                }
-            }
-        }
-        if (hIdx > 0 && text[hIdx - 1] in '0'..'9') {
-            var dStart = hIdx - 1
-            if (dStart > 0 && text[dStart - 1] in '0'..'9') dStart--
-            if (dStart == 0 || text[dStart - 1] !in '0'..'9') {
-                return DateHit(today.withDayOfMonth(parseSmallInt(text, dStart, hIdx).coerceIn(1, today.lengthOfMonth())), dStart, hIdx + 1)
-            }
-        }
-        return null
     }
+
+    private fun isJiaoUnitAt(s: String, pos: Int): Boolean {
+        val c = s[pos]
+        if (c == '毛') return true
+        return c == '角' && (pos + 1 >= s.length || (s[pos + 1] != '形' && s[pos + 1] != '度'))
+    }
+
+    private fun isFenUnitAt(s: String, pos: Int): Boolean {
+        if (s[pos] != '分') return false
+        if (pos + 1 >= s.length) return true
+        val next = s[pos + 1]
+        return next != '钟' && next != '期' && next != '类' && next != '享'
+    }
+
+    private fun isAsciiLetter(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z')
 
     private fun parseChineseNumber(raw: String, start: Int, end: Int): Long? {
         var dotIdx = -1
@@ -236,11 +243,5 @@ internal object SmartInputScanners {
         }
         val minor = try { Math.addExact(Math.multiplyExact(total, Money.SCALE), fracMinor) } catch (_: ArithmeticException) { return null }
         return if (minor > 0L) minor else null
-    }
-
-    private fun parseSmallInt(s: String, start: Int, end: Int): Int {
-        var v = 0
-        for (i in start until end) v = v * 10 + (s[i] - '0')
-        return v
     }
 }

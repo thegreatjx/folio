@@ -2,7 +2,9 @@ package app.folio.feature.budget.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +28,11 @@ import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
 import app.folio.ui.theme.LocalPrivacyMode
+
+private sealed interface RebalanceInputError {
+    data object InvalidAmount : RebalanceInputError
+    data class Allocation(val detail: String) : RebalanceInputError
+}
 
 @Composable
 fun BudgetRebalanceSheet(
@@ -53,7 +60,7 @@ fun BudgetRebalanceSheet(
         }
         mutableStateOf(suggested?.takeIf { it.isPositive }?.formatPlainInput() ?: "")
     }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var errorState by remember(plan) { mutableStateOf<RebalanceInputError?>(null) }
 
     val parsedAmount = remember(amountText) { Money.parse(amountText) }
     val previewAllocation = remember(snapshot, selectedSource, parsedAmount) {
@@ -64,6 +71,8 @@ fun BudgetRebalanceSheet(
     }
 
     val masked = LocalPrivacyMode.current
+    var revealAmounts by remember(plan) { mutableStateOf(false) }
+    val effectiveMasked = masked && !revealAmounts
     FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -95,32 +104,35 @@ fun BudgetRebalanceSheet(
                 RebalanceCandidateRow(
                     candidate = candidate,
                     selected = candidate.accountId == selectedSource?.accountId,
-                    masked = masked,
+                    masked = effectiveMasked,
                     onClick = {
                         selectedSourceId = candidate.accountId
-                        errorMsg = null
+                        errorState = null
                     },
                 )
             }
         }
 
-        LabeledFieldRow(
+        MaskedAmountFieldRow(
             label = "调整金额",
             value = amountText,
-            onValueChange = { amountText = it; errorMsg = null },
+            onValueChange = { amountText = it; errorState = null },
             placeholder = "输入调整金额",
             prefix = "¥",
-            numericOnly = true,
+            masked = effectiveMasked,
         )
 
         selectedSource?.let { src ->
-            Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
                 val fillGap = Money(minOf(plan.deficitAmount.minor, src.availableSurplus.minor))
                 if (fillGap.isPositive) {
-                    FilterPill(if (masked) "补齐建议 ••••" else "补齐建议 ${fillGap.format()}", false, { amountText = fillGap.formatPlainInput(); errorMsg = null })
+                    FilterPill(if (effectiveMasked) "补齐建议 ••••" else "补齐建议 ${fillGap.format()}", false, { amountText = fillGap.formatPlainInput(); errorState = null })
                 }
                 if (src.availableSurplus.minor > fillGap.minor) {
-                    FilterPill(if (masked) "全部余量 ••••" else "全部余量 ${src.availableSurplus.format()}", false, { amountText = src.availableSurplus.formatPlainInput(); errorMsg = null })
+                    FilterPill(if (effectiveMasked) "全部余量 ••••" else "全部余量 ${src.availableSurplus.format()}", false, { amountText = src.availableSurplus.formatPlainInput(); errorState = null })
+                }
+                if (masked) {
+                    FilterPill(if (revealAmounts) "隐藏金额" else "显示金额", revealAmounts, { revealAmounts = !revealAmounts })
                 }
             }
         }
@@ -129,27 +141,33 @@ fun BudgetRebalanceSheet(
             val srcName = selectedSource?.name ?: ""
             FolioCard {
                 Column(Modifier.fillMaxWidth().padding(FolioSpacing.lg), Arrangement.spacedBy(6.dp)) {
-                    PreviewDeltaLine(srcName, alloc.fromOldBaseLimit, alloc.fromNewBaseLimit, isTarget = false, masked = masked)
-                    PreviewDeltaLine(plan.targetName, alloc.toOldBaseLimit, alloc.toNewBaseLimit, isTarget = true, masked = masked)
+                    PreviewDeltaLine(srcName, alloc.fromOldBaseLimit, alloc.fromNewBaseLimit, isTarget = false, masked = effectiveMasked)
+                    PreviewDeltaLine(plan.targetName, alloc.toOldBaseLimit, alloc.toNewBaseLimit, isTarget = true, masked = effectiveMasked)
                     Text("月度总预算恒定 ✓", style = MaterialTheme.typography.labelSmall, color = colors.income)
                 }
             }
         }
 
-        errorMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
+        errorState?.let { err ->
+            val message = when (err) {
+                RebalanceInputError.InvalidAmount -> "请输入有效金额"
+                is RebalanceInputError.Allocation -> if (effectiveMasked) "调拨金额超出所选分类可调余量 ••••" else err.detail
+            }
+            Text(message, style = MaterialTheme.typography.labelSmall, color = colors.danger)
+        }
 
         PrimaryActionButton(
             label = "确认调整",
             onClick = {
                 val src = selectedSource ?: return@PrimaryActionButton
-                val amt = parsedAmount ?: run { errorMsg = "请输入有效金额"; return@PrimaryActionButton }
+                val amt = parsedAmount ?: run { errorState = RebalanceInputError.InvalidAmount; return@PrimaryActionButton }
                 runCatching {
                     BudgetRebalanceEngine.computeAllocation(snapshot, src.accountId, plan.targetAccountId, amt)
                 }.onSuccess { alloc ->
                     onConfirm(alloc)
                     onDismiss()
                 }.onFailure { err ->
-                    errorMsg = err.message ?: "无法完成预算调整"
+                    errorState = RebalanceInputError.Allocation(err.message ?: "无法完成预算调整")
                 }
             },
             enabled = previewAllocation != null,

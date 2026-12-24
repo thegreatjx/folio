@@ -23,8 +23,11 @@ object SnapshotZipCodec {
         return out.toByteArray()
     }
 
-    fun unpackToJsonBytes(rawBytes: ByteArray): ByteArray {
+    fun unpackToJsonBytes(rawBytes: ByteArray, maxBytes: Long = BoundedIo.MAX_BACKUP_BYTES): ByteArray {
         require(rawBytes.isNotEmpty()) { "云端快照内容为空" }
+        if (rawBytes.size.toLong() > maxBytes) {
+            throw PayloadTooLargeException(maxBytes, BoundedIo.limitExceededMessage(maxBytes, "云端快照"))
+        }
         if (!looksLikeZip(rawBytes)) return rawBytes
 
         ZipInputStream(ByteArrayInputStream(rawBytes)).use { zis ->
@@ -33,11 +36,11 @@ object SnapshotZipCodec {
                 val entry = zis.nextEntry ?: break
                 if (!entry.isDirectory) {
                     val name = entry.name.lowercase()
-                    val data = zis.readBytes()
-                    if (name == ENTRY_NAME || name.endsWith("/$ENTRY_NAME")) {
-                        return data
-                    }
-                    if (fallback == null && name.endsWith(".json")) {
+                    val isPrimary = name == ENTRY_NAME || name.endsWith("/$ENTRY_NAME")
+                    if (isPrimary || (fallback == null && name.endsWith(".json"))) {
+                        val declared = entry.size.takeIf { it >= 0L }
+                        val data = BoundedIo.readBytesLimited(zis, maxBytes, declaredLength = declared, label = "云端快照")
+                        if (isPrimary) return data
                         fallback = data
                     }
                 }

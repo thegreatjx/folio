@@ -14,11 +14,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -39,12 +43,18 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -334,8 +344,14 @@ fun EditorialSegmentedBar(options: List<String>, selectedIndex: Int, onSelect: (
     val colors = LocalFolioColors.current
     val trackBg = if (onImmersionHeader) Color.White.copy(alpha = 0.16f) else colors.surfaceSubtle
     Row(
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(FolioRadii.control)).background(trackBg).padding(FolioSpacing.xs),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(FolioRadii.control))
+            .background(trackBg)
+            .padding(horizontal = FolioSpacing.xs),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEachIndexed { idx, label ->
             val selected = idx == selectedIndex
@@ -360,14 +376,28 @@ fun EditorialSegmentedBar(options: List<String>, selectedIndex: Int, onSelect: (
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
-                    .clip(innerShape)
-                    .background(bg)
-                    .then(if (selected && !onImmersionHeader) Modifier.border(Dp.Hairline, colors.hairline, innerShape) else Modifier)
-                    .pressScaleClickable(pressedScale = 0.97f, haptic = FolioHaptic.TICK) { onSelect(idx) },
+                    .heightIn(min = 48.dp)
+                    .selectable(
+                        selected = selected,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = PressScaleIndication(0.97f, 0.88f, FolioHaptic.TICK),
+                        enabled = true,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(idx) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium), color = fg, maxLines = 1)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .clip(innerShape)
+                        .background(bg)
+                        .then(if (selected && !onImmersionHeader) Modifier.border(Dp.Hairline, colors.hairline, innerShape) else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium), color = fg, maxLines = 1)
+                }
             }
         }
     }
@@ -388,21 +418,70 @@ fun FilterPill(
     val activeFg = if (accentColor != null) colors.onAccent else colors.softButtonText
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(if (selected) activeBg else colors.surfaceSubtle)
-            .then(
-                if (lowConfidence) Modifier.drawBehind {
-                    drawRoundRect(colors.accent, style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))), cornerRadius = CornerRadius(size.height / 2f))
-                } else Modifier,
-            )
-            .pressScaleClickable(pressedScale = 0.96f, haptic = FolioHaptic.TICK, onClick = onClick)
-            .padding(horizontal = FolioSpacing.md, vertical = 7.dp),
+            .heightIn(min = 48.dp)
+            .selectable(
+                selected = selected,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = PressScaleIndication(0.96f, 0.88f, FolioHaptic.TICK),
+                enabled = true,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (selected) activeBg else colors.surfaceSubtle)
+                .then(
+                    if (lowConfidence) Modifier.drawBehind {
+                        drawRoundRect(colors.accent, style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))), cornerRadius = CornerRadius(size.height / 2f))
+                    } else Modifier,
+                )
+                .padding(horizontal = FolioSpacing.md, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             if (leadingIcon != null) Icon(leadingIcon, null, Modifier.size(14.dp), if (selected) activeFg else colors.inkSecondary)
             Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium), color = if (selected) activeFg else colors.inkSecondary, maxLines = 1)
             if (lowConfidence) Box(Modifier.size(5.dp).clip(CircleShape).background(colors.accent))
         }
+    }
+}
+
+@Composable
+fun MaskedAmountFieldRow(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    prefix: String? = "¥",
+    masked: Boolean = false,
+) {
+    val colors = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(FolioRadii.control))
+            .background(colors.surfaceSubtle)
+            .padding(horizontal = FolioSpacing.lg, vertical = FolioSpacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+        if (prefix != null) Text(prefix, style = MaterialTheme.typography.titleSmall, color = colors.accent)
+        PlaceholderTextField(
+            value = value,
+            onValueChange = { s -> if (s.all { it.isDigit() || it == '.' || it == '-' }) onValueChange(s) },
+            placeholder = placeholder,
+            modifier = Modifier.weight(1f),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = FolioTabularFeatures),
+            visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+        )
     }
 }
 

@@ -124,6 +124,7 @@ data class TransactionItem(
     val parentCategoryId: String? = null,
     val parentCategoryName: String? = null,
     val parentCategoryIconKey: String? = null,
+    val maskedSubtitle: String = subtitle,
 ) : BudgetTxView, LinkedFlowTxView, FilterableTxView {
     val effectiveCategoryTintKey: String get() = parentCategoryIconKey ?: iconKey
     val categoryFullPath: String? get() = when {
@@ -216,7 +217,7 @@ internal fun TransactionWithPostings.toItem(
         return joinParts(catHint, cleanNote, accName)
     }
 
-    val (title, subtitle, iconKey, amount, isExp, isInc) = when (kind) {
+    val (title, subtitle, iconKey, amount, isExp, isInc, maskedSubtitle) = when (kind) {
         TransactionKind.EXPENSE -> {
             val t = transaction.payee ?: exp?.accountName ?: "支出"
             DisplayTuple(t, buildCatSubtitle(t, outAcc?.accountName), exp?.iconKey ?: "dots_three", -(exp?.amount ?: Money.ZERO), true, false)
@@ -229,16 +230,27 @@ internal fun TransactionWithPostings.toItem(
             if (kind == TransactionKind.REPAYMENT) "还款 · ${inAcc?.accountName ?: ""}" else "${outAcc?.accountName ?: ""} → ${inAcc?.accountName ?: ""}",
             joinParts(if (kind == TransactionKind.REPAYMENT) "从 ${outAcc?.accountName ?: ""} 支付" else null, exp?.let { "含手续费 ${it.amount.format()}" }, note).ifEmpty { "账户互转" },
             if (kind == TransactionKind.REPAYMENT) "credit_card" else "arrows_left_right", outAcc?.amount?.absolute ?: Money.ZERO, false, false,
+            joinParts(if (kind == TransactionKind.REPAYMENT) "从 ${outAcc?.accountName ?: ""} 支付" else null, exp?.let { "含手续费 ••••" }, note).ifEmpty { "账户互转" },
         )
         TransactionKind.REFUND -> DisplayTuple("退款 · ${exp?.accountName ?: ""}", joinParts("退回 ${inAcc?.accountName ?: ""}", note), "arrow_u_up_left", inAcc?.amount ?: Money.ZERO, false, true)
         TransactionKind.REIMBURSE_ADVANCE -> DisplayTuple(transaction.payee ?: "待报销垫付", joinParts(if (reimburse == ReimburseStatus.SETTLED) "已报销" else "待报销", outAcc?.accountName, note), "receipt", outAcc?.amount?.absolute ?: Money.ZERO, false, false)
-        TransactionKind.REIMBURSE_SETTLE -> DisplayTuple("报销入账", joinParts("入账 ${inAcc?.accountName ?: ""}", exp?.let { "自担 ${it.amount.format()}" }), "check_circle", inAcc?.amount ?: Money.ZERO, false, true)
+        TransactionKind.REIMBURSE_SETTLE -> DisplayTuple(
+            "报销入账",
+            joinParts("入账 ${inAcc?.accountName ?: ""}", exp?.let { "自担 ${it.amount.format()}" }),
+            "check_circle", inAcc?.amount ?: Money.ZERO, false, true,
+            joinParts("入账 ${inAcc?.accountName ?: ""}", exp?.let { "自担 ••••" }),
+        )
         TransactionKind.DEBT_LEND -> DisplayTuple(transaction.payee?.let { "借给 $it" } ?: "借出", "${outAcc?.accountName ?: ""} → ${inAcc?.accountName ?: ""}", "hand_coins", outAcc?.amount?.absolute ?: Money.ZERO, false, false)
         TransactionKind.DEBT_BORROW -> DisplayTuple(transaction.payee?.let { "向 $it 借入" } ?: "借入", "入账 ${inAcc?.accountName ?: ""}", "hand_coins", inAcc?.amount ?: Money.ZERO, false, false)
         TransactionKind.DEBT_SETTLE -> DisplayTuple(transaction.payee?.let { "$it 还款" } ?: "已还清", "${outAcc?.accountName ?: ""} → ${inAcc?.accountName ?: ""}", "check_circle", outAcc?.amount?.absolute ?: Money.ZERO, false, false)
         TransactionKind.AA_SPLIT -> {
             val my = exp?.amount ?: Money.ZERO
-            DisplayTuple(transaction.payee ?: "AA 分摊 · ${exp?.accountName ?: ""}", "实付 ${(outAcc?.amount?.absolute ?: Money.ZERO).format()} · 自担 ${my.format()} · ${outAcc?.accountName ?: ""}", "users", -my, true, false)
+            DisplayTuple(
+                transaction.payee ?: "AA 分摊 · ${exp?.accountName ?: ""}",
+                "实付 ${(outAcc?.amount?.absolute ?: Money.ZERO).format()} · 自担 ${my.format()} · ${outAcc?.accountName ?: ""}",
+                "users", -my, true, false,
+                "实付 •••• · 自担 •••• · ${outAcc?.accountName ?: ""}",
+            )
         }
         TransactionKind.ADJUST -> {
             val target = postingItems.firstOrNull { it.accountType != AccountType.EQUITY }
@@ -256,10 +268,12 @@ internal fun TransactionWithPostings.toItem(
         parentCategoryId = parentCatAcc?.id,
         parentCategoryName = parentCatAcc?.name,
         parentCategoryIconKey = parentCatAcc?.iconKey,
+        maskedSubtitle = maskedSubtitle,
     )
 }
 
 private data class DisplayTuple(
     val title: String, val subtitle: String, val iconKey: String,
     val amount: Money, val isExp: Boolean, val isInc: Boolean,
+    val maskedSubtitle: String = subtitle,
 )

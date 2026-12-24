@@ -13,6 +13,7 @@ class S3BackupProvider(
     pathStyle: Boolean,
     private val connectTimeoutMs: Int = 12_000,
     private val readTimeoutMs: Int = 25_000,
+    private val maxDownloadBytes: Long = BoundedIo.MAX_BACKUP_BYTES,
 ) : CloudBackupProvider {
     override val protocol: CloudProtocol = CloudProtocol.S3
 
@@ -91,12 +92,19 @@ class S3BackupProvider(
         return try {
             val code = conn.responseCode
             when (code) {
-                in 200..299 -> conn.inputStream.use { it.readBytes() }
+                in 200..299 -> {
+                    val declaredLen = conn.contentLengthLong.takeIf { it >= 0L }
+                    conn.inputStream.use {
+                        BoundedIo.readBytesLimited(it, maxDownloadBytes, declaredLength = declaredLen, label = "云端快照")
+                    }
+                }
                 404 -> null
                 else -> throw CloudSyncException(formatS3Error("下载失败", code, extractS3Error(conn)), code)
             }
         } catch (e: CloudSyncException) {
             throw e
+        } catch (e: PayloadTooLargeException) {
+            throw CloudSyncException(e.message ?: BoundedIo.limitExceededMessage(maxDownloadBytes, "云端快照"), cause = e)
         } catch (e: Exception) {
             throw CloudSyncException("S3 下载失败：${e.message ?: "网络异常"}", cause = e)
         } finally {
@@ -115,15 +123,21 @@ class S3BackupProvider(
         )
         val conn = openConn(signed)
         return try {
-            if (conn.responseCode !in 200..299) return null
-            RemoteObjectMeta(
-                path = path,
-                contentLength = conn.contentLengthLong.takeIf { it >= 0L },
-                lastModified = conn.getHeaderField("Last-Modified"),
-                etag = conn.getHeaderField("ETag"),
-            )
-        } catch (_: Exception) {
-            null
+            val code = conn.responseCode
+            when (code) {
+                in 200..299 -> RemoteObjectMeta(
+                    path = path,
+                    contentLength = conn.contentLengthLong.takeIf { it >= 0L },
+                    lastModified = conn.getHeaderField("Last-Modified"),
+                    etag = conn.getHeaderField("ETag"),
+                )
+                404 -> null
+                else -> throw CloudSyncException(formatS3Error("检查远端快照失败", code, extractS3Error(conn)), code)
+            }
+        } catch (e: CloudSyncException) {
+            throw e
+        } catch (e: Exception) {
+            throw CloudSyncException("S3 检查远端快照失败：${e.message ?: "网络异常"}", cause = e)
         } finally {
             conn.disconnect()
         }
@@ -145,7 +159,9 @@ class S3BackupProvider(
 
     private fun extractS3Error(conn: HttpURLConnection): String? {
         val text = runCatching {
-            conn.errorStream?.use { String(it.readBytes(), StandardCharsets.UTF_8) }
+            conn.errorStream?.use {
+                String(BoundedIo.readBytesLimited(it, BoundedIo.MAX_ERROR_BODY_BYTES, label = "错误响应"), StandardCharsets.UTF_8)
+            }
         }.getOrNull() ?: return null
         val code = Regex("<Code>([^<]+)</Code>").find(text)?.groupValues?.get(1)
         val msg = Regex("<Message>([^<]+)</Message>").find(text)?.groupValues?.get(1)

@@ -212,7 +212,7 @@ internal fun RecurringRow(
             Text(dueText + endText, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            AmountText(occ.rule.amount, style = MaterialTheme.typography.titleSmall, color = if (occ.isPaid) colors.inkSecondary else colors.inkPrimary, masked = masked)
+            AmountText(if (occ.isPaid) occ.effectiveAmount else occ.rule.amount, style = MaterialTheme.typography.titleSmall, color = if (occ.isPaid) colors.inkSecondary else colors.inkPrimary, masked = masked)
             if (onConfirm != null) {
                 FilterPill("确认入账", true, onConfirm, accentColor = badgeColor)
             } else {

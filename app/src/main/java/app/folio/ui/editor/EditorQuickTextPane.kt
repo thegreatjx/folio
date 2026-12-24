@@ -25,6 +25,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.folio.core.ledger.AccountSubType
+import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.ParsedEntry
 import app.folio.core.ledger.ParsedEntryKind
@@ -47,7 +49,7 @@ import java.time.LocalDate
 @Composable
 internal fun ColumnScope.EditorQuickTextPane(
     smartText: String, onSmartTextChange: (String) -> Unit, textFocusRequester: FocusRequester,
-    parsedEntries: MutableList<ParsedEntry>, accountMap: Map<String, AccountModel>,
+    parsedEntries: List<ParsedEntry>, accountMap: Map<String, AccountModel>,
     expenseCategories: List<AccountModel>, incomeCategories: List<AccountModel>, fundingAccounts: List<AccountModel>,
     quickTemplates: List<QuickTemplateModel>, today: LocalDate, isTakeoverMode: Boolean, showSoftReviewPill: Boolean,
     aiParsing: Boolean, errorMsg: String?, onForceLocalPreview: () -> Unit, onTriggerAiParse: () -> Unit,
@@ -55,6 +57,9 @@ internal fun ColumnScope.EditorQuickTextPane(
     onLearnCategoryRule: (String, String) -> Unit, onSwitchToAa: (ParsedEntry) -> Unit,
     onSwitchToKeypad: () -> Unit, onSubmitSmart: (Boolean) -> Unit,
     subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
+    canSubmitSmart: Boolean = true,
+    onEntryEdited: (Int, ParsedEntry, String) -> Unit = { _, _, _ -> },
+    onRemoveEntry: (Int) -> Unit = {},
 ) {
     val colors = LocalFolioColors.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -86,23 +91,29 @@ internal fun ColumnScope.EditorQuickTextPane(
             QuickTemplateStrip(templates = quickTemplates, accountMap = accountMap, onApplyTemplate = onApplyTemplate, onAddTemplate = onAddTemplate, onEditTemplate = onEditTemplate)
         }
         errorMsg?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.danger) }
-        EditorQuickPreviewArea(parsedEntries, accountMap, today, isTakeoverMode, aiParsing, expandedMultiIdx, { expandedMultiIdx = it }, onSwitchToAa) { idx, field -> editingChipField = idx to field }
+        EditorQuickPreviewArea(
+            parsedEntries, accountMap, today, isTakeoverMode, aiParsing, expandedMultiIdx,
+            { expandedMultiIdx = it },
+            { idx -> if (editingChipField?.first == idx) editingChipField = null; onRemoveEntry(idx) },
+            onSwitchToAa,
+        ) { idx, field -> editingChipField = idx to field }
         editingChipField?.let { (idx, field) ->
             parsedEntries.getOrNull(idx)?.let { target ->
                 EditorChipEditCard(target, field, incomeCategories, expenseCategories, fundingAccounts, today, onLearnCategoryRule,
-                    onUpdate = { parsedEntries[idx] = it }, onDone = { editingChipField = null },
+                    onUpdate = { updated -> onEntryEdited(idx, updated, field) }, onDone = { editingChipField = null },
                     accountMap = accountMap, subcategoriesByParent = subcategoriesByParent)
             }
         }
     }
     HairlineDivider()
-    EditorQuickBottomBar(isTakeoverMode, aiParsing, parsedEntries.count { it.amount?.isPositive == true }, onSwitchToKeypad, onForceLocalPreview, onTriggerAiParse, onSubmitSmart)
+    EditorQuickBottomBar(isTakeoverMode, aiParsing, parsedEntries.count { it.amount?.isPositive == true }, canSubmitSmart, onSwitchToKeypad, onForceLocalPreview, onTriggerAiParse, onSubmitSmart)
 }
 
 @Composable
 private fun EditorQuickPreviewArea(
-    parsedEntries: MutableList<ParsedEntry>, accountMap: Map<String, AccountModel>, today: LocalDate,
-    isTakeoverMode: Boolean, aiParsing: Boolean, expandedMultiIdx: Int, onExpand: (Int) -> Unit, onSwitchToAa: (ParsedEntry) -> Unit, onEditField: (Int, String) -> Unit,
+    parsedEntries: List<ParsedEntry>, accountMap: Map<String, AccountModel>, today: LocalDate,
+    isTakeoverMode: Boolean, aiParsing: Boolean, expandedMultiIdx: Int, onExpand: (Int) -> Unit,
+    onRemoveEntry: (Int) -> Unit, onSwitchToAa: (ParsedEntry) -> Unit, onEditField: (Int, String) -> Unit,
 ) {
     Box(Modifier.fillMaxWidth().heightIn(min = 96.dp)) {
         when {
@@ -122,7 +133,7 @@ private fun EditorQuickPreviewArea(
                 }
                 parsedEntries.forEachIndexed { idx, entry ->
                     val isSingle = parsedEntries.size == 1
-                    ParsedEntryCard(entry, accountMap, today, isSingle, isSingle || expandedMultiIdx == idx, { onExpand(idx) }, if (isSingle) null else ({ parsedEntries.removeAt(idx) }), { field -> onEditField(idx, field) }, { onSwitchToAa(entry) })
+                    ParsedEntryCard(entry, accountMap, today, isSingle, isSingle || expandedMultiIdx == idx, { onExpand(idx) }, if (isSingle) null else ({ onRemoveEntry(idx) }), { field -> onEditField(idx, field) }, { onSwitchToAa(entry) })
                 }
             }
         }
@@ -142,7 +153,15 @@ private fun EditorChipEditCard(
     FolioCard {
         Column(Modifier.padding(FolioSpacing.lg), Arrangement.spacedBy(FolioSpacing.md)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text(when (field) { "cat" -> "修改分类"; "acc" -> "修改付款/入账账户"; else -> "修改日期" }, style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                Text(
+                    when (field) {
+                        "cat" -> "修改分类"
+                        "acc" -> if (target.kind == ParsedEntryKind.REPAYMENT) "修改付款资产账户" else if (target.kind == ParsedEntryKind.TRANSFER) "修改转出账户" else "修改付款/入账账户"
+                        "toAcc" -> if (target.kind == ParsedEntryKind.REPAYMENT) "修改还款目标账户" else "修改转入账户"
+                        else -> "修改日期"
+                    },
+                    style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary,
+                )
                 Text("完成", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.accent, modifier = Modifier.pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onDone))
             }
             when (field) {
@@ -181,9 +200,28 @@ private fun EditorChipEditCard(
                         }
                     }
                 }
-                "acc" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    fundingAccounts.forEach { acc ->
-                        FilterPill(acc.displayName, target.accountId == acc.id, { onUpdate(target.copy(accountId = acc.id, confidence = target.confidence + (ParsedField.ACCOUNT to 1f))); onDone() })
+                "acc" -> {
+                    val pool = if (target.kind == ParsedEntryKind.REPAYMENT) {
+                        fundingAccounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE }
+                    } else fundingAccounts
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pool.forEach { acc ->
+                            FilterPill(acc.displayName, target.accountId == acc.id, { onUpdate(target.copy(accountId = acc.id, confidence = target.confidence + (ParsedField.ACCOUNT to 1f))); onDone() })
+                        }
+                    }
+                }
+                "toAcc" -> {
+                    val pool = if (target.kind == ParsedEntryKind.REPAYMENT) {
+                        fundingAccounts.filter { it.type == AccountType.LIABILITY && it.subType != AccountSubType.PAYABLE }
+                    } else fundingAccounts.filter { it.id != target.accountId }
+                    if (pool.isEmpty()) {
+                        Text("暂无可选目标账户，请先在资产页添加账户", style = MaterialTheme.typography.labelSmall, color = colors.danger)
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pool.forEach { acc ->
+                                FilterPill(acc.displayName, target.toAccountId == acc.id, { onUpdate(target.copy(toAccountId = acc.id)); onDone() })
+                            }
+                        }
                     }
                 }
                 else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -198,7 +236,7 @@ private fun EditorChipEditCard(
 
 @Composable
 private fun EditorQuickBottomBar(
-    isTakeoverMode: Boolean, aiParsing: Boolean, validSmartCount: Int,
+    isTakeoverMode: Boolean, aiParsing: Boolean, validSmartCount: Int, canSubmitSmart: Boolean,
     onSwitchToKeypad: () -> Unit, onForceLocalPreview: () -> Unit, onTriggerAiParse: () -> Unit, onSubmitSmart: (Boolean) -> Unit,
 ) {
     Row(
@@ -216,7 +254,7 @@ private fun EditorQuickBottomBar(
         } else {
             PrimaryActionButton(
                 label = if (validSmartCount > 1) "保存 $validSmartCount 笔" else "保存",
-                onClick = { onSubmitSmart(true) }, enabled = validSmartCount > 0, height = 48.dp, cornerRadius = FolioRadii.control,
+                onClick = { onSubmitSmart(true) }, enabled = canSubmitSmart && validSmartCount > 0, height = 48.dp, cornerRadius = FolioRadii.control,
                 modifier = Modifier.widthIn(min = 120.dp),
             )
         }

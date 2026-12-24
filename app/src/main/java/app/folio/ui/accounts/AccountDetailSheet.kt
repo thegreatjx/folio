@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.folio.core.ledger.AccountType
@@ -162,6 +164,7 @@ internal fun ReconcileAccountSheet(account: AccountModel, onDismiss: () -> Unit,
     var note by remember { mutableStateOf("") }
     val parsedActual = remember(actualInput, isLiability) {
         val m = Money.parse(actualInput) ?: return@remember null
+        if (isLiability && m.isNegative) return@remember null
         if (isLiability && m.isPositive) -m else m
     }
     val delta = remember(parsedActual, account.balance) { parsedActual?.let { it - account.balance } }
@@ -175,7 +178,14 @@ internal fun ReconcileAccountSheet(account: AccountModel, onDismiss: () -> Unit,
             color = colors.inkSecondary,
         )
         FolioCard {
-            SheetFieldRow(if (isLiability) "当前待还(正数)" else "最新余额", actualInput, "0.00", true) { actualInput = it }
+            SheetFieldRow(
+                label = if (isLiability) "当前待还(正数)" else "最新余额(可为负)",
+                value = actualInput,
+                placeholder = "0.00",
+                numeric = true,
+                allowNegative = !isLiability,
+                masked = privacyMasked,
+            ) { actualInput = it }
             HairlineDivider(startIndent = FolioSpacing.lg)
             SheetFieldRow("备注(选填)", note, "如：与银行 App 核对", false) { note = it }
         }
@@ -193,7 +203,7 @@ internal fun ReconcileAccountSheet(account: AccountModel, onDismiss: () -> Unit,
             )
         }
         PrimaryActionButton(
-            label = parsedActual?.let { "更新为 ${it.absolute.format()}" } ?: "确认修改",
+            label = if (privacyMasked) "确认修改" else parsedActual?.let { "更新为 ${(if (isLiability) it.absolute else it).format()}" } ?: "确认修改",
             onClick = { parsedActual?.let { onConfirm(it, note) } },
             modifier = Modifier.fillMaxWidth(),
             enabled = parsedActual != null,
@@ -311,7 +321,15 @@ fun ArchivedAccountsSheet(
 }
 
 @Composable
-private fun SheetFieldRow(label: String, value: String, placeholder: String, numeric: Boolean, onValueChange: (String) -> Unit) {
+private fun SheetFieldRow(
+    label: String,
+    value: String,
+    placeholder: String,
+    numeric: Boolean,
+    allowNegative: Boolean = false,
+    masked: Boolean = false,
+    onValueChange: (String) -> Unit,
+) {
     val colors = LocalFolioColors.current
     val focusManager = LocalFocusManager.current
     Row(Modifier.fillMaxWidth().height(54.dp).padding(horizontal = FolioSpacing.lg), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -320,9 +338,10 @@ private fun SheetFieldRow(label: String, value: String, placeholder: String, num
             if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = colors.inkTertiary)
             BasicTextField(
                 value = value,
-                onValueChange = { if (!numeric || it.all { c -> c.isDigit() || c == '.' }) onValueChange(it) },
+                onValueChange = { if (!numeric || isAccountAmountInputValid(it, allowNegative = allowNegative)) onValueChange(it) },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done) else KeyboardOptions.Default,
                 keyboardActions = if (numeric) KeyboardActions(onDone = { focusManager.clearFocus() }) else KeyboardActions.Default,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary, fontFeatureSettings = FolioTabularFeatures),

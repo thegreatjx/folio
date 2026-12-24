@@ -5,9 +5,14 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import app.folio.core.ledger.ai.AiParseResult
 import app.folio.feature.ai.data.AiStoredState
 import app.folio.feature.ai.ui.AiDraftConfirmOverlay
@@ -15,15 +20,14 @@ import app.folio.feature.budget.ui.BudgetHubOverlay
 import app.folio.feature.sync.data.CloudSyncStoredState
 import app.folio.feature.sync.ui.CloudSyncOverlay
 import app.folio.feature.transfer.ui.BillImportOverlay
-import app.folio.feature.transfer.ui.BillImportOverlayState
 import app.folio.ui.FolioUiState
 import app.folio.ui.FolioViewModel
 import app.folio.ui.accounts.AddAccountOverlay
+import app.folio.ui.accounts.ArchivedAccountsSheet
 import app.folio.ui.editor.TransactionEditorSheet
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import app.folio.ui.settings.LedgerManagerSheet
+import app.folio.ui.settings.ProfileSubPage
+import app.folio.ui.settings.ProfileSubPageOverlay
 import java.time.LocalDate
 
 internal data class EditorLaunchArgs(
@@ -39,15 +43,11 @@ internal fun FolioOverlayHost(
     state: FolioUiState,
     cloudSyncState: CloudSyncStoredState,
     aiState: AiStoredState,
-    scope: CoroutineScope,
     showCloudSync: Boolean,
     onDismissCloudSync: () -> Unit,
     showAddAccount: Boolean,
     onDismissAddAccount: () -> Unit,
-    importOverlay: BillImportOverlayState?,
-    pendingImportFile: Pair<String, ByteArray>?,
-    onUpdateImportOverlay: (BillImportOverlayState?, Pair<String, ByteArray>?) -> Unit,
-    onRunBillParse: (String, ByteArray, String?) -> Unit,
+    importSession: BillImportSessionController,
     budgetHubInitialTab: Int?,
     onDismissBudgetHub: () -> Unit,
     editorArgs: EditorLaunchArgs?,
@@ -82,28 +82,16 @@ internal fun FolioOverlayHost(
         )
     }
 
-    AnimatedVisibility(visible = importOverlay != null, enter = enterAnim, exit = exitAnim) {
-        importOverlay?.let { ov ->
+    AnimatedVisibility(visible = importSession.overlay != null, enter = enterAnim, exit = exitAnim) {
+        importSession.overlay?.let { ov ->
             BillImportOverlay(
                 overlayState = ov,
                 accounts = state.accounts,
-                onDismiss = { onUpdateImportOverlay(null, null) },
-                onRetryPick = { onUpdateImportOverlay(null, null) },
-                onSubmitZipPassword = { pwd -> pendingImportFile?.let { (name, bytes) -> onRunBillParse(name, bytes, pwd) } },
-                onConfirmMapping = { needs, mapping ->
-                    onUpdateImportOverlay(BillImportOverlayState.Loading("正在生成导入预览…"), pendingImportFile)
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) { vm.applyColumnMapping(needs.fileName, needs.table, mapping) }
-                        onUpdateImportOverlay(BillImportOverlayState.Result(res), pendingImportFile)
-                    }
-                },
-                onConfirmImport = { ready, skipDup, autoZero ->
-                    onUpdateImportOverlay(BillImportOverlayState.Loading("正在导入账单…"), pendingImportFile)
-                    scope.launch {
-                        withContext(Dispatchers.IO) { vm.commitImportedRows(ready.rows, skipDup, autoZero) }
-                        onUpdateImportOverlay(null, null)
-                    }
-                },
+                onDismiss = { importSession.dismiss() },
+                onRetryPick = { importSession.dismiss() },
+                onSubmitZipPassword = { pwd -> importSession.submitZipPassword(pwd) },
+                onConfirmMapping = { needs, mapping -> importSession.confirmMapping(needs, mapping) },
+                onConfirmImport = { ready, skipDup, autoZero -> importSession.confirmImport(ready, skipDup, autoZero) },
             )
         }
     }
@@ -125,12 +113,16 @@ internal fun FolioOverlayHost(
             onSaveRecurringRule = vm::saveRecurringRule,
             onDeleteRecurringRule = vm::deleteRecurringRule,
             onConfirmRecurring = vm::confirmRecurring,
+            postedTxAmounts = remember(state.allTransactions) {
+                state.allTransactions.associate { it.id to it.displayAmount.absolute }
+            },
         )
     }
 
     AnimatedVisibility(visible = editorArgs != null, enter = enterAnim, exit = exitAnim) {
         val args = editorArgs ?: EditorLaunchArgs()
         TransactionEditorSheet(
+            ledgerId = state.activeLedgerId,
             accounts = state.accounts,
             tags = state.tags,
             categoryRules = state.categoryRules,
@@ -171,5 +163,70 @@ internal fun FolioOverlayHost(
                 },
             )
         }
+    }
+}
+
+@Composable
+internal fun FolioSecondaryOverlayHost(
+    vm: FolioViewModel,
+    state: FolioUiState,
+    aiState: AiStoredState,
+    activeProfileSubPage: ProfileSubPage?,
+    onDismissProfileSubPage: () -> Unit,
+    onStartBillImport: (String, ByteArray) -> Unit,
+    showArchivedAccounts: Boolean,
+    onDismissArchivedAccounts: () -> Unit,
+    showLedgerManager: Boolean,
+    onDismissLedgerManager: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = activeProfileSubPage != null,
+        enter = slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(150)),
+        exit = slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(120)),
+        modifier = Modifier.zIndex(20f),
+    ) {
+        activeProfileSubPage?.let { page ->
+            ProfileSubPageOverlay(
+                page = page,
+                currentTheme = state.prefs.themeMode,
+                aiState = aiState,
+                onDismiss = onDismissProfileSubPage,
+                onThemeChange = vm::setThemeMode,
+                onSaveAiConfig = vm::saveAiConfig,
+                onTestAiConnection = vm::testAiConnection,
+                onExportPlainCsv = vm::exportPlainCsv,
+                onExportPlainJson = vm::exportPlainJson,
+                onStartBillImport = onStartBillImport,
+                onExportEncrypted = vm::exportEncryptedBackup,
+                onPreviewPlainJson = vm::previewPlainJsonBackup,
+                onPreviewEncrypted = vm::previewEncryptedBackup,
+                onApplyBackupSnapshot = vm::applyBackupSnapshot,
+                onListLocalSafetyBackups = vm::listLocalSafetyBackups,
+                onPreviewLocalSafetyBackup = vm::previewLocalSafetyBackup,
+                onRestoreLocalSafetyBackup = vm::restoreLocalSafetyBackup,
+                onLocalSafetyRestored = { vm.resetLedgerFilter() },
+            )
+        }
+    }
+
+    if (showArchivedAccounts) {
+        ArchivedAccountsSheet(
+            archivedAccounts = state.archivedAccounts,
+            masked = state.prefs.hideAmounts,
+            onDismiss = onDismissArchivedAccounts,
+            onUnarchive = { vm.unarchiveAccount(it.id, it.displayName) },
+        )
+    }
+
+    if (showLedgerManager) {
+        LedgerManagerSheet(
+            ledgers = state.ledgers,
+            activeLedgerId = state.activeLedgerId,
+            onDismiss = onDismissLedgerManager,
+            onSelectLedger = vm::switchLedger,
+            onCreateLedger = vm::createLedger,
+            onRenameLedger = vm::renameLedger,
+            onDeleteLedger = vm::deleteLedger,
+        )
     }
 }
