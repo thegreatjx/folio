@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,38 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val envSigningValues = listOf(
+    System.getenv("FOLIO_KEYSTORE_PATH"),
+    System.getenv("FOLIO_KEYSTORE_PASSWORD"),
+    System.getenv("FOLIO_KEY_ALIAS"),
+    System.getenv("FOLIO_KEY_PASSWORD"),
+)
+val propertySigningValues = listOf(
+    keystoreProperties.getProperty("storeFile"),
+    keystoreProperties.getProperty("storePassword"),
+    keystoreProperties.getProperty("keyAlias"),
+    keystoreProperties.getProperty("keyPassword"),
+)
+val releaseSigningValues = when {
+    envSigningValues.all { !it.isNullOrBlank() } -> envSigningValues
+    propertySigningValues.all { !it.isNullOrBlank() } -> propertySigningValues
+    else -> null
+}
+val releaseStoreFile = releaseSigningValues?.get(0)?.let { rootProject.file(it) }?.takeIf { it.isFile }
+val releaseStorePassword = releaseSigningValues?.get(1)
+val releaseKeyAlias = releaseSigningValues?.get(2)
+val releaseKeyPassword = releaseSigningValues?.get(3)
+val hasReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "app.folio"
@@ -19,11 +53,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = requireNotNull(releaseStoreFile)
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

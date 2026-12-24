@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -27,9 +29,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +53,8 @@ fun PlaceholderTextField(
     textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
     singleLine: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val colors = LocalFolioColors.current
     Box(modifier) {
@@ -57,6 +64,8 @@ fun PlaceholderTextField(
             onValueChange = onValueChange,
             singleLine = singleLine,
             visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
             textStyle = textStyle.copy(color = colors.inkPrimary),
             cursorBrush = SolidColor(colors.accent),
             modifier = Modifier.fillMaxWidth(),
@@ -106,6 +115,7 @@ fun LabeledFieldRow(
     numericOnly: Boolean = false,
 ) {
     val colors = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -123,6 +133,8 @@ fun LabeledFieldRow(
             placeholder = placeholder,
             modifier = Modifier.weight(1f),
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = if (numericOnly) FolioTabularFeatures else null),
+            keyboardOptions = if (numericOnly) KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done) else KeyboardOptions.Default,
+            keyboardActions = if (numericOnly) KeyboardActions(onDone = { focusManager.clearFocus() }) else KeyboardActions.Default,
         )
     }
 }

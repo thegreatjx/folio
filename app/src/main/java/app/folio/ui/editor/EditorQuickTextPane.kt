@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ internal fun ColumnScope.EditorQuickTextPane(
     onSwitchToKeypad: () -> Unit, onSubmitSmart: (Boolean) -> Unit,
 ) {
     val colors = LocalFolioColors.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var expandedMultiIdx by remember { mutableIntStateOf(0) }
     var editingChipField by remember(smartText) { mutableStateOf<Pair<Int, String>?>(null) }
     Column(
@@ -71,7 +73,7 @@ internal fun ColumnScope.EditorQuickTextPane(
                         value = smartText, onValueChange = onSmartTextChange, minLines = 1, maxLines = 4,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary, fontSize = 16.sp, lineHeight = 22.sp),
                         cursorBrush = SolidColor(colors.accent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { onSubmitSmart(true) }), modifier = Modifier.fillMaxWidth().focusRequester(textFocusRequester),
+                        keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }), modifier = Modifier.fillMaxWidth().focusRequester(textFocusRequester),
                     )
                 }
                 if (smartText.isNotEmpty()) Icon(FolioIcons.Close, "清空", Modifier.size(18.dp).pressScaleClickable(haptic = FolioHaptic.TICK) { onSmartTextChange("") }, colors.inkTertiary)

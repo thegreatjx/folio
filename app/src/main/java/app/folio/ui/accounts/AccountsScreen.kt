@@ -39,6 +39,7 @@ internal val ACCOUNTS_DIVIDER_INDENT = 64.dp
 fun AccountsScreen(
     state: FolioUiState,
     isActiveTab: Boolean,
+    onToggleHide: () -> Unit,
     onReconcile: (String, Money, String) -> Unit,
     onOpenAddAccount: () -> Unit,
     onQuickIncome: (AccountModel) -> Unit,
@@ -140,13 +141,36 @@ fun AccountsScreen(
                 Box(Modifier.padding(horizontal = FolioSpacing.screenHorizontal)) {
                     HeroSurfaceCard {
                         Column(modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl)) {
-                            Text("净资产", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
-                            Spacer(Modifier.height(FolioSpacing.xs))
-                            HeroAmountText(
-                                money = state.netWorth.netWorth,
-                                color = if (state.netWorth.netWorth.isNegative) colors.danger else colors.inkPrimary,
-                                masked = masked,
-                            )
+                            Box(Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text("净资产", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                                    Spacer(Modifier.height(FolioSpacing.xs))
+                                    HeroAmountText(
+                                        money = state.netWorth.netWorth,
+                                        color = if (state.netWorth.netWorth.isNegative) colors.danger else colors.inkPrimary,
+                                        masked = masked,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.softSecondaryBg)
+                                        .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onToggleHide),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (masked) FolioIcons.EyeOff else FolioIcons.Eye,
+                                        if (masked) "显示金额" else "隐藏金额",
+                                        Modifier.size(16.dp),
+                                        colors.inkSecondary,
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(FolioSpacing.lg))
                             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(FolioSpacing.md)) {
                                 NetWorthSubTile("总资产", state.netWorth.totalAssets, colors.inkPrimary, masked, Modifier.weight(1f))

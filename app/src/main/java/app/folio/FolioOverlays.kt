@@ -140,6 +140,8 @@ internal fun FolioOverlayHost(
             initialSpecialAction = args.specialAction,
             initialAccountOverride = args.accountOverride,
             initialDateOverride = args.dateOverride,
+            initialComposerMode = state.prefs.lastComposerMode,
+            onComposerModeChange = vm::setComposerMode,
             aiEnabled = aiState.config.isActive,
             onParseWithAi = vm::parseLongTextWithAi,
             onAiDraftsReady = onSetAiDraftResult,

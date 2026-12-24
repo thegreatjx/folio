@@ -57,9 +57,12 @@ fun ImportPreviewContent(
 ) {
     val colors = LocalFolioColors.current
     var skipDuplicates by remember(data) { mutableStateOf(true) }
-    var autoZeroBalance by remember(data) { mutableStateOf(true) }
+    var autoZeroBalance by remember(data) { mutableStateOf(false) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val targetCount = if (skipDuplicates) data.importableCount else data.rows.count { it.direction != ImportedTxDirection.IGNORE }
+    val unbuildableCount = remember(data) {
+        data.rows.count { it.direction == ImportedTxDirection.IGNORE }
+    }
     val sampleRows = remember(data) { data.rows.take(12) }
 
     Column(modifier = modifier) {
@@ -115,8 +118,16 @@ fun ImportPreviewContent(
                     }
                     if (data.skippedCount > 0) {
                         HairlineDivider(startIndent = FolioSpacing.xl)
+                        val invalidCount = (data.skippedCount - unbuildableCount).coerceAtLeast(0)
+                        val ignoredDetail = buildString {
+                            if (invalidCount > 0) append("表头/无效/已关闭 $invalidCount 行")
+                            if (unbuildableCount > 0) {
+                                if (invalidCount > 0) append("，")
+                                append("缺少匹配账户、分类或转账目标 $unbuildableCount 笔")
+                            }
+                        }.ifEmpty { "表头/无效/已关闭交易" }
                         Text(
-                            "已忽略 ${data.skippedCount} 行表头/无效/已关闭交易",
+                            "已忽略 $ignoredDetail",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                             color = colors.inkTertiary,
                             modifier = Modifier.padding(horizontal = FolioSpacing.xl, vertical = FolioSpacing.md),

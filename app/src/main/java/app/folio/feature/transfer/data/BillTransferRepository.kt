@@ -1,5 +1,6 @@
 package app.folio.feature.transfer.data
 
+import androidx.room.withTransaction
 import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.HlcClock
@@ -141,41 +142,43 @@ class BillTransferRepository(
         if (drafts.isEmpty()) return 0
         val hlc = HlcClock.now()
         val batch = drafts.map { toDbEntities(it, hlc) }
-        dao.saveTransactionsBatch(batch)
+        db.withTransaction {
+            dao.saveTransactionsBatch(batch)
 
-        if (autoZeroBalance) {
-            val openingAcc = dao.findAccountBySubType(ledgerId, app.folio.core.ledger.AccountSubType.EQUITY_OPENING.name)
-                ?: dao.findAccountBySubType(ledgerId, app.folio.core.ledger.AccountSubType.EQUITY_ADJUST.name)
-            if (openingAcc != null) {
-                val assetOrLiabilityIds = dao.dumpAccounts()
-                    .filter {
-                        it.ledgerId == ledgerId && it.deletedAt == null &&
-                            (it.accountType == AccountType.ASSET.name || it.accountType == AccountType.LIABILITY.name)
+            if (autoZeroBalance) {
+                val openingAcc = dao.findAccountBySubType(ledgerId, app.folio.core.ledger.AccountSubType.EQUITY_OPENING.name)
+                    ?: dao.findAccountBySubType(ledgerId, app.folio.core.ledger.AccountSubType.EQUITY_ADJUST.name)
+                if (openingAcc != null) {
+                    val assetOrLiabilityIds = dao.dumpAccounts()
+                        .filter {
+                            it.ledgerId == ledgerId && it.deletedAt == null &&
+                                (it.accountType == AccountType.ASSET.name || it.accountType == AccountType.LIABILITY.name)
+                        }
+                        .map { it.id }
+                        .toSet()
+                    val touchedIds = drafts.asSequence()
+                        .flatMap { it.postings.asSequence() }
+                        .map { it.accountId }
+                        .filter { it in assetOrLiabilityIds }
+                        .distinct()
+                        .toList()
+                    val now = System.currentTimeMillis()
+                    val adjustBatch = touchedIds.mapNotNull { accId ->
+                        val currentMinor = dao.getAccountBalanceMinor(accId)
+                        if (currentMinor == 0L) null
+                        else LedgerEngine.balanceAdjustment(
+                            ledgerId = ledgerId,
+                            occurredAt = now,
+                            accountId = accId,
+                            equityAccountId = openingAcc.id,
+                            currentBalance = Money(currentMinor),
+                            actualBalance = Money.ZERO,
+                            note = "导入账单后余额归零",
+                        )?.let { toDbEntities(it, HlcClock.now(now)) }
                     }
-                    .map { it.id }
-                    .toSet()
-                val touchedIds = drafts.asSequence()
-                    .flatMap { it.postings.asSequence() }
-                    .map { it.accountId }
-                    .filter { it in assetOrLiabilityIds }
-                    .distinct()
-                    .toList()
-                val now = System.currentTimeMillis()
-                val adjustBatch = touchedIds.mapNotNull { accId ->
-                    val currentMinor = dao.getAccountBalanceMinor(accId)
-                    if (currentMinor == 0L) null
-                    else LedgerEngine.balanceAdjustment(
-                        ledgerId = ledgerId,
-                        occurredAt = now,
-                        accountId = accId,
-                        equityAccountId = openingAcc.id,
-                        currentBalance = Money(currentMinor),
-                        actualBalance = Money.ZERO,
-                        note = "导入账单后余额归零",
-                    )?.let { toDbEntities(it, HlcClock.now(now)) }
-                }
-                if (adjustBatch.isNotEmpty()) {
-                    dao.saveTransactionsBatch(adjustBatch)
+                    if (adjustBatch.isNotEmpty()) {
+                        dao.saveTransactionsBatch(adjustBatch)
+                    }
                 }
             }
         }

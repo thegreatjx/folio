@@ -21,10 +21,13 @@ import app.folio.core.ledger.ai.AiParseResult
 import app.folio.core.ledger.ai.RefundCandidate
 import app.folio.core.ledger.sync.CloudConnectionCheckResult
 import app.folio.core.ledger.sync.CloudSyncConfig
+import app.folio.core.ledger.sync.CloudSyncConflictException
 import app.folio.core.ledger.transfer.BillColumnMapping
 import app.folio.core.ledger.transfer.BillImportResult
 import app.folio.core.ledger.transfer.ParsedImportRow
 import app.folio.core.ledger.transfer.RawBillTable
+import app.folio.data.backup.BackupPreviewInfo
+import app.folio.data.backup.BackupSnapshot
 import app.folio.data.db.SeedData
 import app.folio.data.prefs.ComposerMode
 import app.folio.data.prefs.FolioPreferences
@@ -327,10 +330,19 @@ class FolioViewModel(
     fun saveCloudSyncConfig(config: CloudSyncConfig) = cloudSyncRepo.saveConfig(config)
     suspend fun testCloudConnection(config: CloudSyncConfig): CloudConnectionCheckResult = cloudSyncRepo.testConnection(config)
     fun triggerCloudBackup(config: CloudSyncConfig = cloudSyncState.value.config) = launch { runCloudBackup(config) }
-    suspend fun runCloudBackup(config: CloudSyncConfig) {
-        cloudSyncRepo.backupNow(config)
+    suspend fun runCloudBackupWithResult(config: CloudSyncConfig, forceOverwrite: Boolean = false): Result<String> {
+        val result = cloudSyncRepo.backupNow(config, forceOverwrite = forceOverwrite)
+        result
             .onSuccess { _toastEvent.value = UndoEvent("云端备份成功") }
-            .onFailure { _toastEvent.value = UndoEvent(it.message ?: "云端备份失败") }
+            .onFailure { err ->
+                if (err !is CloudSyncConflictException) {
+                    _toastEvent.value = UndoEvent(err.message ?: "云端备份失败")
+                }
+            }
+        return result
+    }
+    suspend fun runCloudBackup(config: CloudSyncConfig) {
+        runCloudBackupWithResult(config)
     }
     suspend fun restoreFromCloud(config: CloudSyncConfig) {
         cloudSyncRepo.restoreLatest(config)
@@ -345,6 +357,13 @@ class FolioViewModel(
     suspend fun importPlainJsonBackup(bytes: ByteArray) {
         repo.importPlainJsonBackup(bytes)
         _toastEvent.value = UndoEvent("JSON 快照备份已恢复")
+    }
+    fun previewPlainJsonBackup(bytes: ByteArray): BackupPreviewInfo = repo.previewPlainJsonBackup(bytes)
+    fun previewEncryptedBackup(blob: ByteArray, passphrase: String): BackupPreviewInfo =
+        repo.previewEncryptedBackup(blob, passphrase)
+    suspend fun applyBackupSnapshot(snapshot: BackupSnapshot, successMessage: String) {
+        repo.applyVerifiedBackup(snapshot)
+        _toastEvent.value = UndoEvent(successMessage)
     }
 
     fun saveAiConfig(config: AiConfig) = aiRepo.saveConfig(config)

@@ -122,25 +122,26 @@ internal object BillTemplateParsers {
             val matchedCat = matchCategory(direction, rawCategory, payee, noteRaw, context)
             val (matchedFromAcc, matchedToAcc) = matchAccounts(direction, rawAccount, rawToAccount, context)
 
-            parsed.add(
-                ParsedImportRow(
-                    occurredAt = occurredAt,
-                    direction = direction,
-                    amount = absAmount,
-                    rawCategory = rawCategory,
-                    rawAccount = rawAccount,
-                    rawToAccount = rawToAccount,
-                    payee = payee,
-                    note = noteRaw,
-                    externalId = externalId,
-                    isDuplicate = isDuplicate,
-                    dedupeReason = dupReason,
-                    matchedCategoryId = matchedCat?.id,
-                    matchedCategoryName = matchedCat?.name,
-                    matchedAccountId = matchedFromAcc,
-                    matchedToAccountId = matchedToAcc,
-                ),
+            val candidate = ParsedImportRow(
+                occurredAt = occurredAt,
+                direction = direction,
+                amount = absAmount,
+                rawCategory = rawCategory,
+                rawAccount = rawAccount,
+                rawToAccount = rawToAccount,
+                payee = payee,
+                note = noteRaw,
+                externalId = externalId,
+                isDuplicate = isDuplicate,
+                dedupeReason = dupReason,
+                matchedCategoryId = matchedCat?.id,
+                matchedCategoryName = matchedCat?.name,
+                matchedAccountId = matchedFromAcc,
+                matchedToAccountId = matchedToAcc,
             )
+            val buildable = DefaultBillImportParser.resolveDraftRow(candidate, context) != null
+            if (!buildable) skipped++
+            parsed.add(if (buildable) candidate else candidate.copy(direction = ImportedTxDirection.IGNORE))
         }
 
         return BillImportResult.Ready(template, fileName, parsed, parsed.size, duplicates, skipped)
@@ -235,7 +236,7 @@ internal object BillTemplateParsers {
     ): Pair<String?, String?> {
         val fromId = matchSingleAccount(rawAccount, context.accounts) ?: context.defaultAccountId
         val toId = if (direction == ImportedTxDirection.TRANSFER) {
-            matchSingleAccount(rawToAccount, context.accounts) ?: context.accounts.firstOrNull { it.id != fromId }?.id
+            matchSingleAccount(rawToAccount, context.accounts)
         } else {
             null
         }

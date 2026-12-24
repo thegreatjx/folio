@@ -55,11 +55,13 @@ fun TransactionEditorSheet(
     initialSpecialAction: String? = null,
     initialAccountOverride: String? = null,
     initialDateOverride: LocalDate? = null,
+    initialComposerMode: ComposerMode = ComposerMode.TEXT,
     aiEnabled: Boolean = false,
     onParseWithAi: suspend (String) -> Result<AiParseResult> = { Result.failure(IllegalStateException("未配置 AI")) },
     onAiDraftsReady: (AiParseResult) -> Unit = {},
     onCreateTag: suspend (String, String) -> Result<TagModel> = { _, _ -> Result.failure(IllegalStateException("不支持新建标签")) },
     onLearnCategoryRule: (String, String) -> Unit,
+    onComposerModeChange: (ComposerMode) -> Unit = {},
     onSaveTemplate: (String, Money, String, String?, String?) -> Unit,
     onDeleteTemplate: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -80,8 +82,8 @@ fun TransactionEditorSheet(
 
     var selectedTabIndex by remember { mutableIntStateOf(initialTabOverride ?: 0) }
     val currentTab = EditorTab.entries[selectedTabIndex]
-    var composerMode by remember(initialTabOverride, initialDateOverride) {
-        mutableStateOf(if (initialTabOverride != null || initialDateOverride != null) ComposerMode.KEYPAD else ComposerMode.TEXT)
+    var composerMode by remember(initialTabOverride, initialDateOverride, initialComposerMode) {
+        mutableStateOf(if (initialTabOverride != null || initialDateOverride != null) ComposerMode.KEYPAD else initialComposerMode)
     }
     var specialAction by remember { mutableStateOf(SpecialAction.entries.firstOrNull { it.name == initialSpecialAction } ?: SpecialAction.REPAYMENT) }
     var smartText by remember { mutableStateOf("") }
@@ -142,12 +144,19 @@ fun TransactionEditorSheet(
     }
 
     fun submitLocalSmart(closeAfter: Boolean) {
+        if (parsedEntries.isEmpty() || parsedEntries.none { it.amount?.isPositive == true }) {
+            errorMsg = "未识别到金额，请试试「打车 13 元」"
+            return
+        }
         val valid = parsedEntries.mapNotNull { e ->
             val amt = e.amount?.takeIf { it.isPositive } ?: return@mapNotNull null
             val ts = if (e.date == today) System.currentTimeMillis() else e.date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             runCatching { catalog.buildEditorDraft(e.kind, amt, ts, e.accountId ?: primaryAccountId, e.toAccountId, e.categoryId, selectedExpenseCatId, selectedIncomeCatId, targetAccountId, e.note) }.getOrNull()?.let { e to it }
         }
-        if (valid.isEmpty()) { errorMsg = "未识别到金额，请试试「打车 13 元」"; return }
+        if (valid.size < parsedEntries.size) {
+            errorMsg = "有 ${parsedEntries.size - valid.size} 条未识别出有效金额或缺少必要信息，请检查后再保存"
+            return
+        }
         errorMsg = null; confirmHaptic()
         val first = valid.first().first
         val summary = if (valid.size == 1) "已记 ${first.note.ifBlank { first.categoryName ?: "账单" }} ${first.amount?.format().orEmpty()}" else "已记 ${valid.size} 笔 · 合计 ${Money(valid.sumOf { it.first.amount?.minor ?: 0L }).format()}"
@@ -219,7 +228,7 @@ fun TransactionEditorSheet(
                 onEditTemplate = { editingTemplate = it; showTemplateEditor = true },
                 onLearnCategoryRule = onLearnCategoryRule,
                 onSwitchToAa = { entry -> selectedTabIndex = EditorTab.SPECIAL.ordinal; specialAction = SpecialAction.AA; entry.amount?.let { exprState.value = it.formatPlainInput() }; note = entry.note; composerMode = ComposerMode.KEYPAD },
-                onSwitchToKeypad = { composerMode = ComposerMode.KEYPAD },
+                onSwitchToKeypad = { composerMode = ComposerMode.KEYPAD; onComposerModeChange(ComposerMode.KEYPAD) },
                 onSubmitSmart = { closeAfter -> if (isTakeoverMode) triggerAiParse() else submitLocalSmart(closeAfter) },
             )
         } else {
@@ -249,7 +258,7 @@ fun TransactionEditorSheet(
             EditorKeypadSection(
                 exprState = exprState, note = note,
                 notePlaceholder = if (currentTab == EditorTab.SPECIAL && (specialAction == SpecialAction.LEND || specialAction == SpecialAction.BORROW)) "填写对方姓名或事由..." else "添加备注或商户...",
-                onNoteChange = { note = it }, onSwitchToText = { composerMode = ComposerMode.TEXT },
+                onNoteChange = { note = it }, onSwitchToText = { composerMode = ComposerMode.TEXT; onComposerModeChange(ComposerMode.TEXT) },
                 selectedTags = tags.filter { it.id in selectedTagIds }, onOpenTags = { showTagSheet = true },
                 chosenDateTime = chosenDateTime, today = today, onOpenDateTime = { showDateTimeSheet = true },
                 primaryAccountName = catalog.accountMap[primaryAccountId]?.displayName.orEmpty(),

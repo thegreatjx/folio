@@ -4,6 +4,12 @@ import app.folio.core.ledger.DraftTransaction
 import app.folio.core.ledger.LedgerEngine
 import app.folio.core.ledger.TransactionSource
 
+internal data class ResolvedDraftRow(
+    val fromAccountId: String,
+    val categoryId: String?,
+    val toAccountId: String?,
+)
+
 class DefaultBillImportParser(
     private val xmlReader: BillXmlReader = SaxBillXmlReader(),
 ) : BillImportParser {
@@ -123,16 +129,14 @@ class DefaultBillImportParser(
             val drafts = ArrayList<DraftTransaction>(rows.size)
             for (row in rows) {
                 if (skipDuplicates && row.isDuplicate) continue
-                if (row.direction == ImportedTxDirection.IGNORE) continue
-                val fromAcc = row.matchedAccountId ?: context.defaultAccountId ?: continue
+                val resolved = resolveDraftRow(row, context) ?: continue
                 val draft = when (row.direction) {
                     ImportedTxDirection.EXPENSE -> {
-                        val cat = row.matchedCategoryId ?: context.defaultExpenseCategoryId ?: continue
-                        if (fromAcc == cat) continue
+                        val cat = resolved.categoryId ?: continue
                         LedgerEngine.expense(
                             ledgerId = context.ledgerId,
                             occurredAt = row.occurredAt,
-                            paymentAccountId = fromAcc,
+                            paymentAccountId = resolved.fromAccountId,
                             expenseCategoryId = cat,
                             amount = row.amount,
                             payee = row.payee,
@@ -140,12 +144,11 @@ class DefaultBillImportParser(
                         )
                     }
                     ImportedTxDirection.INCOME -> {
-                        val cat = row.matchedCategoryId ?: context.defaultIncomeCategoryId ?: continue
-                        if (fromAcc == cat) continue
+                        val cat = resolved.categoryId ?: continue
                         LedgerEngine.income(
                             ledgerId = context.ledgerId,
                             occurredAt = row.occurredAt,
-                            targetAccountId = fromAcc,
+                            targetAccountId = resolved.fromAccountId,
                             incomeCategoryId = cat,
                             amount = row.amount,
                             payee = row.payee,
@@ -153,24 +156,22 @@ class DefaultBillImportParser(
                         )
                     }
                     ImportedTxDirection.REFUND -> {
-                        val cat = row.matchedCategoryId ?: context.defaultExpenseCategoryId ?: continue
-                        if (fromAcc == cat) continue
+                        val cat = resolved.categoryId ?: continue
                         LedgerEngine.refund(
                             ledgerId = context.ledgerId,
                             occurredAt = row.occurredAt,
-                            refundToAccountId = fromAcc,
+                            refundToAccountId = resolved.fromAccountId,
                             originalExpenseCategoryId = cat,
                             amount = row.amount,
                             note = row.note ?: row.payee?.let { "退款：$it" } ?: "导入退款",
                         )
                     }
                     ImportedTxDirection.TRANSFER -> {
-                        val toAcc = row.matchedToAccountId ?: continue
-                        if (fromAcc == toAcc) continue
+                        val toAcc = resolved.toAccountId ?: continue
                         LedgerEngine.transfer(
                             ledgerId = context.ledgerId,
                             occurredAt = row.occurredAt,
-                            fromAccountId = fromAcc,
+                            fromAccountId = resolved.fromAccountId,
                             toAccountId = toAcc,
                             amount = row.amount,
                             note = row.note ?: row.payee ?: "账户转账",
@@ -181,6 +182,30 @@ class DefaultBillImportParser(
                 drafts.add(draft.copy(source = TransactionSource.IMPORT, externalId = row.externalId))
             }
             return drafts
+        }
+
+        internal fun resolveDraftRow(row: ParsedImportRow, context: BillImportContext): ResolvedDraftRow? {
+            if (row.direction == ImportedTxDirection.IGNORE) return null
+            val fromAcc = row.matchedAccountId ?: context.defaultAccountId ?: return null
+            return when (row.direction) {
+                ImportedTxDirection.EXPENSE -> {
+                    val categoryId = row.matchedCategoryId ?: context.defaultExpenseCategoryId ?: return null
+                    if (fromAcc == categoryId) null else ResolvedDraftRow(fromAcc, categoryId, null)
+                }
+                ImportedTxDirection.INCOME -> {
+                    val categoryId = row.matchedCategoryId ?: context.defaultIncomeCategoryId ?: return null
+                    if (fromAcc == categoryId) null else ResolvedDraftRow(fromAcc, categoryId, null)
+                }
+                ImportedTxDirection.REFUND -> {
+                    val categoryId = row.matchedCategoryId ?: context.defaultExpenseCategoryId ?: return null
+                    if (fromAcc == categoryId) null else ResolvedDraftRow(fromAcc, categoryId, null)
+                }
+                ImportedTxDirection.TRANSFER -> {
+                    val toAcc = row.matchedToAccountId ?: return null
+                    if (fromAcc == toAcc) null else ResolvedDraftRow(fromAcc, null, toAcc)
+                }
+                ImportedTxDirection.IGNORE -> null
+            }
         }
     }
 }

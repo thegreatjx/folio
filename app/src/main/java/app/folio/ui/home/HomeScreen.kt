@@ -54,6 +54,7 @@ fun HomeScreen(
     onOpenBudgetHub: (Int) -> Unit,
     onConfirmRecurring: (RecurringOccurrence) -> Unit,
     onOpenQuickAdd: () -> Unit,
+    onToggleHide: () -> Unit,
     onDeleteTx: (String, String?) -> Unit,
     onUpdateTx: (DraftTransaction, List<String>, () -> Unit) -> Unit,
     onRefundTx: (TransactionItem, Money, String, String) -> Unit,
@@ -64,9 +65,8 @@ fun HomeScreen(
     val colors = LocalFolioColors.current
     val listState = rememberLazyListState()
     var showSearch by remember { mutableStateOf(false) }
-    var tempHideOverride by remember { mutableStateOf<Boolean?>(null) }
     var inspectingTx by remember { mutableStateOf<TransactionItem?>(null) }
-    val masked = tempHideOverride ?: state.prefs.hideAmounts
+    val masked = state.prefs.hideAmounts
     val today = remember { LocalDate.now() }
     val filterActive = state.ledgerFilter.isActive
     val lastInsertedTxId by lastInsertedTxIdFlow.collectAsStateWithLifecycle()
@@ -139,7 +139,7 @@ fun HomeScreen(
             }
 
             if (!filterActive) item(key = "hero") {
-                HomeBalanceHeroCard(state = state, masked = masked, onToggleHide = { tempHideOverride = !masked })
+                HomeBalanceHeroCard(state = state, masked = masked, onToggleHide = onToggleHide)
             }
 
             if (!filterActive && state.budgetSnapshot.totalBudget != null) item(key = "budget_strip") {

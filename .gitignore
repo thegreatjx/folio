@@ -6,6 +6,7 @@ build/
 
 # Local IDE & SDK configuration
 local.properties
+keystore.properties
 .idea/
 *.iml
 .cxx/

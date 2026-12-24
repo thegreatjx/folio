@@ -1,6 +1,7 @@
 package app.folio.core.ledger.sync
 
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 enum class CloudProtocol(val label: String) {
@@ -78,6 +79,7 @@ data class CloudSyncConfig(
 
 object CloudSyncPaths {
     private val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+    private val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
 
     fun latestPath(prefix: String, encrypted: Boolean): String {
         val base = prefix.trim().trim('/').ifEmpty { CloudSyncConfig.DEFAULT_PREFIX }
@@ -96,6 +98,12 @@ object CloudSyncPaths {
         return "$base/history/${date.format(dateFormatter)}.$ext"
     }
 
+    fun historyPath(prefix: String, dateTime: LocalDateTime, encrypted: Boolean): String {
+        val base = prefix.trim().trim('/').ifEmpty { CloudSyncConfig.DEFAULT_PREFIX }
+        val ext = if (encrypted) "enc" else "zip"
+        return "$base/history/${dateTime.format(dateTimeFormatter)}.$ext"
+    }
+
     fun parentDir(path: String): String? {
         val normalized = path.trim('/')
         val idx = normalized.lastIndexOf('/')
@@ -108,7 +116,14 @@ data class RemoteObjectMeta(
     val contentLength: Long? = null,
     val lastModified: String? = null,
     val etag: String? = null,
-)
+) {
+    val fingerprint: String?
+        get() = etag?.trim()?.takeIf { it.isNotEmpty() }
+            ?: listOfNotNull(
+                lastModified?.trim()?.takeIf { it.isNotEmpty() },
+                contentLength?.toString(),
+            ).joinToString("|").ifBlank { null }
+}
 
 data class CloudSnapshotUploadResult(
     val latestPath: String,
@@ -141,11 +156,18 @@ data class CloudConnectionCheckResult(
     val latencyMs: Long = 0L,
 )
 
-class CloudSyncException(
+open class CloudSyncException(
     val userMessage: String,
     val httpStatus: Int? = null,
     cause: Throwable? = null,
 ) : RuntimeException(userMessage, cause)
+
+enum class CloudSyncConflictReason { EMPTY_LOCAL_VS_REMOTE, REMOTE_CHANGED }
+
+class CloudSyncConflictException(
+    val reason: CloudSyncConflictReason,
+    userMessage: String,
+) : CloudSyncException(userMessage)
 
 interface CloudBackupProvider {
     val protocol: CloudProtocol
@@ -163,20 +185,28 @@ interface CloudBackupProvider {
         date: LocalDate,
         encrypted: Boolean,
         payload: ByteArray,
-    ): CloudSnapshotUploadResult {
-        val latest = CloudSyncPaths.latestPath(prefix, encrypted)
-        val history = CloudSyncPaths.historyPath(prefix, date, encrypted)
-        val mime = if (encrypted) "application/octet-stream" else "application/zip"
-        uploadObject(latest, payload, mime)
-        uploadObject(history, payload, mime)
-        return CloudSnapshotUploadResult(
-            latestPath = latest,
-            historyPath = history,
-            byteCount = payload.size,
-            encrypted = encrypted,
-            uploadedAt = System.currentTimeMillis(),
+    ): CloudSnapshotUploadResult =
+        uploadSnapshotWithHistory(
+            this,
+            prefix,
+            CloudSyncPaths.historyPath(prefix, date, encrypted),
+            encrypted,
+            payload,
         )
-    }
+
+    fun uploadSnapshot(
+        prefix: String,
+        dateTime: LocalDateTime,
+        encrypted: Boolean,
+        payload: ByteArray,
+    ): CloudSnapshotUploadResult =
+        uploadSnapshotWithHistory(
+            this,
+            prefix,
+            CloudSyncPaths.historyPath(prefix, dateTime, encrypted),
+            encrypted,
+            payload,
+        )
 
     fun downloadLatest(prefix: String, encrypted: Boolean): CloudSnapshotDownloadResult? {
         val primaryPath = CloudSyncPaths.latestPath(prefix, encrypted)
@@ -193,4 +223,24 @@ interface CloudBackupProvider {
         }
         return null
     }
+}
+
+private fun uploadSnapshotWithHistory(
+    provider: CloudBackupProvider,
+    prefix: String,
+    history: String,
+    encrypted: Boolean,
+    payload: ByteArray,
+): CloudSnapshotUploadResult {
+    val latest = CloudSyncPaths.latestPath(prefix, encrypted)
+    val mime = if (encrypted) "application/octet-stream" else "application/zip"
+    provider.uploadObject(history, payload, mime)
+    provider.uploadObject(latest, payload, mime)
+    return CloudSnapshotUploadResult(
+        latestPath = latest,
+        historyPath = history,
+        byteCount = payload.size,
+        encrypted = encrypted,
+        uploadedAt = System.currentTimeMillis(),
+    )
 }

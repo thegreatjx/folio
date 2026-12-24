@@ -11,7 +11,9 @@ import app.folio.core.ledger.PaymentChannel
 import app.folio.core.ledger.ReimburseStatus
 import app.folio.core.ledger.UuidV7
 import app.folio.data.backup.BackupSnapshot
+import app.folio.data.backup.BackupPreviewInfo
 import app.folio.data.backup.EncryptedBackupCodec
+import app.folio.data.backup.SnapshotRestoreHelper
 import app.folio.data.db.AccountEntity
 import app.folio.data.db.BudgetEntity
 import app.folio.data.db.FolioDatabase
@@ -24,11 +26,15 @@ import app.folio.data.db.TransactionEntity
 import app.folio.data.db.TransactionWithPostings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
-class FolioRepository(private val db: FolioDatabase) {
+class FolioRepository(
+    private val db: FolioDatabase,
+    private val safetyBackupDir: File? = null,
+) {
     private val dao = db.dao()
     private val zoneId: ZoneId = ZoneId.systemDefault()
 
@@ -329,21 +335,8 @@ class FolioRepository(private val db: FolioDatabase) {
         return accId
     }
 
-    suspend fun exportEncryptedBackup(passphrase: String): ByteArray {
-        val qeDao = db.quickEntryDao()
-        val p2Dao = db.phase2Dao()
-        return EncryptedBackupCodec.encrypt(
-            BackupSnapshot(
-                exportedAt = System.currentTimeMillis(), ledgers = dao.dumpLedgers(), accounts = dao.dumpAccounts(),
-                transactions = dao.dumpTransactions(), postings = dao.dumpPostings(),
-                budgets = dao.dumpBudgets(), reconciliations = dao.dumpReconciliations(),
-                categoryRules = qeDao.dumpCategoryRules(), quickTemplates = qeDao.dumpQuickTemplates(),
-                recurringRules = p2Dao.dumpRecurringRules(),
-                tags = dao.dumpTags(), transactionTags = dao.dumpTransactionTags(),
-            ),
-            passphrase,
-        )
-    }
+    suspend fun exportEncryptedBackup(passphrase: String): ByteArray =
+        EncryptedBackupCodec.encrypt(SnapshotRestoreHelper.captureSnapshot(db), passphrase)
 
     suspend fun importEncryptedBackup(blob: ByteArray, passphrase: String) {
         val s = EncryptedBackupCodec.decrypt(blob, passphrase)
@@ -351,24 +344,28 @@ class FolioRepository(private val db: FolioDatabase) {
     }
 
     suspend fun importPlainJsonBackup(bytes: ByteArray) {
+        applyBackupSnapshot(decodePlainJsonBackup(bytes))
+    }
+
+    fun previewPlainJsonBackup(bytes: ByteArray): BackupPreviewInfo =
+        SnapshotRestoreHelper.buildPreviewInfo(decodePlainJsonBackup(bytes))
+
+    fun previewEncryptedBackup(blob: ByteArray, passphrase: String): BackupPreviewInfo =
+        SnapshotRestoreHelper.buildPreviewInfo(EncryptedBackupCodec.decrypt(blob, passphrase))
+
+    suspend fun applyVerifiedBackup(snapshot: BackupSnapshot) = applyBackupSnapshot(snapshot)
+
+    private fun decodePlainJsonBackup(bytes: ByteArray): BackupSnapshot {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-        val s = json.decodeFromString<BackupSnapshot>(String(bytes, Charsets.UTF_8))
-        applyBackupSnapshot(s)
+        return json.decodeFromString<BackupSnapshot>(String(bytes, Charsets.UTF_8))
     }
 
     private suspend fun applyBackupSnapshot(s: BackupSnapshot) {
-        dao.replaceAllData(
-            s.ledgers, s.accounts, s.transactions, s.postings,
-            s.budgets, s.reconciliations, s.tags, s.transactionTags,
-        )
-        val qeDao = db.quickEntryDao()
-        qeDao.clearCategoryRules()
-        qeDao.clearQuickTemplates()
-        if (s.categoryRules.isNotEmpty()) qeDao.insertAllCategoryRules(s.categoryRules)
-        if (s.quickTemplates.isNotEmpty()) qeDao.upsertQuickTemplates(s.quickTemplates)
-        val p2Dao = db.phase2Dao()
-        p2Dao.clearRecurringRules()
-        if (s.recurringRules.isNotEmpty()) p2Dao.upsertRecurringRules(s.recurringRules)
+        val dir = safetyBackupDir
+        if (dir != null) {
+            SnapshotRestoreHelper.saveLocalSafetyBackup(dir, SnapshotRestoreHelper.captureSnapshot(db))
+        }
+        SnapshotRestoreHelper.replaceAllTablesAtomically(db, s)
     }
 
     private fun toDbEntities(draft: DraftTransaction, hlc: String): Pair<TransactionEntity, List<PostingEntity>> {

@@ -299,4 +299,62 @@ class SmartInputParserTest {
         assertEquals("瑞幸咖啡", SmartInputParser.extractLearningKeyword("瑞幸咖啡", "vx 瑞幸咖啡 18"))
         assertEquals("公司食堂", SmartInputParser.extractLearningKeyword("", "公司食堂 15.5"))
     }
+
+    @Test
+    fun `29 uses right-hand value for arithmetic expression with equals`() {
+        val e = parseOne("午饭 200-30=170")
+        assertEquals(ParsedEntryKind.EXPENSE, e.kind)
+        assertEquals(Money.ofYuan(170), e.amount)
+        assertEquals("午饭", e.note)
+        assertEquals("cat-food", e.categoryId)
+    }
+
+    @Test
+    fun `30 evaluates arithmetic expression without equals`() {
+        val e = parseOne("买菜 25+18")
+        assertEquals(Money.ofYuan(43), e.amount)
+        assertEquals("买菜", e.note)
+        assertEquals("cat-food", e.categoryId)
+    }
+
+    @Test
+    fun `31 keeps arithmetic expression intact in multi-entry input`() {
+        val list = SmartInputParser.parse(
+            "早餐 8 午饭 200-30=170",
+            accounts,
+            categories,
+            "acc-wechat",
+            today,
+        )
+        assertEquals(2, list.size)
+        assertEquals(Money.ofYuan(8), list[0].amount)
+        assertEquals("早餐", list[0].note)
+        assertEquals(Money.ofYuan(170), list[1].amount)
+        assertEquals("午饭", list[1].note)
+    }
+
+    @Test
+    fun `32 evaluates multiplication expression before trailing note`() {
+        val e = parseOne("3*15 奶茶")
+        assertEquals(Money.ofYuan(45), e.amount)
+        assertEquals("奶茶", e.note)
+        assertEquals("cat-food", e.categoryId)
+    }
+
+    @Test
+    fun `33 keeps iso date and signed income out of arithmetic evaluation`() {
+        val dateEntry = parseOne("2026-05-01 午饭 25")
+        assertEquals(Money.ofYuan(25), dateEntry.amount)
+
+        val income = parseOne("+5000 工资")
+        assertEquals(ParsedEntryKind.INCOME, income.kind)
+        assertEquals(Money.ofYuan(5000), income.amount)
+    }
+
+    @Test
+    fun `34 keeps short date from splitting the following amount`() {
+        val list = SmartInputParser.parse("12-23 奶茶 15 微信", accounts, categories, "acc-wechat", today)
+        assertEquals(1, list.size)
+        assertEquals(Money.ofYuan(15), list[0].amount)
+    }
 }

@@ -6,10 +6,14 @@ import android.net.NetworkCapabilities
 import app.folio.core.ledger.sync.CloudBackupProvider
 import app.folio.core.ledger.sync.CloudConnectionCheckResult
 import app.folio.core.ledger.sync.CloudSyncConfig
+import app.folio.core.ledger.sync.CloudSyncConflictException
+import app.folio.core.ledger.sync.CloudSyncConflictReason
 import app.folio.core.ledger.sync.CloudSyncException
+import app.folio.core.ledger.sync.CloudSyncPaths
 import app.folio.core.ledger.sync.SnapshotZipCodec
 import app.folio.data.backup.BackupSnapshot
 import app.folio.data.backup.EncryptedBackupCodec
+import app.folio.data.backup.SnapshotRestoreHelper
 import app.folio.data.db.FolioDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,13 +22,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 
 data class CloudRestoreOutcome(
     val sourcePath: String,
@@ -45,6 +49,7 @@ class CloudSyncRepository(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val autoSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
+    private val syncMutex = Mutex()
     private val safetyDir: File
         get() = File(context.filesDir, "safety_backups").apply { mkdirs() }
 
@@ -65,6 +70,7 @@ class CloudSyncRepository(
     suspend fun backupNow(
         config: CloudSyncConfig = store.currentConfig(),
         silent: Boolean = false,
+        forceOverwrite: Boolean = false,
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {
             return@withContext Result.failure(CloudSyncException("尚未配置云同步参数"))
@@ -79,19 +85,46 @@ class CloudSyncRepository(
         }
         store.setSyncing(true)
         runCatching {
-            val snapshot = captureSnapshot()
-            val payload = encodeSnapshot(snapshot, config)
-            val result = providerFactory(config).uploadSnapshot(
-                prefix = config.normalizedPrefix,
-                date = LocalDate.now(),
-                encrypted = config.encryptionEnabled,
-                payload = payload,
-            )
-            val sizeKb = "%.1f KB".format(result.byteCount / 1024.0)
-            val modeLabel = if (result.encrypted) "加密密文" else "明文快照"
-            val msg = "已上传 $modeLabel（$sizeKb）→ ${result.latestPath}"
-            store.recordSyncResult(msg, isError = false, path = result.latestPath)
-            msg
+            syncMutex.withLock {
+                val snapshot = SnapshotRestoreHelper.captureSnapshot(db)
+                val activeTxCount = snapshot.transactions.count { it.deletedAt == null }
+                val provider = providerFactory(config)
+                if (!forceOverwrite) {
+                    val remoteMeta = provider.headObject(
+                        CloudSyncPaths.latestPath(config.normalizedPrefix, config.encryptionEnabled),
+                    )
+                    if (remoteMeta != null) {
+                        if (activeTxCount == 0) {
+                            throw CloudSyncConflictException(
+                                CloudSyncConflictReason.EMPTY_LOCAL_VS_REMOTE,
+                                "云端已有快照但本机暂无账单，为防止误覆盖已拦截上传。建议先从云端拉取恢复。",
+                            )
+                        }
+                        val remoteFingerprint = remoteMeta.fingerprint
+                        if (remoteFingerprint != null &&
+                            remoteFingerprint != store.state.value.lastRemoteFingerprint
+                        ) {
+                            throw CloudSyncConflictException(
+                                CloudSyncConflictReason.REMOTE_CHANGED,
+                                "检测到云端快照已有更新版本，为防止覆盖已拦截上传。请先从云端拉取恢复，或手动确认覆盖。",
+                            )
+                        }
+                    }
+                }
+                val payload = encodeSnapshot(snapshot, config)
+                val result = provider.uploadSnapshot(
+                    prefix = config.normalizedPrefix,
+                    dateTime = LocalDateTime.now(),
+                    encrypted = config.encryptionEnabled,
+                    payload = payload,
+                )
+                val newFingerprint = runCatching { provider.headObject(result.latestPath)?.fingerprint }.getOrNull()
+                val sizeKb = "%.1f KB".format(result.byteCount / 1024.0)
+                val modeLabel = if (result.encrypted) "加密密文" else "明文快照"
+                val msg = "已上传 $modeLabel（$sizeKb）→ ${result.latestPath}"
+                store.recordSyncResult(msg, isError = false, path = result.latestPath, remoteFingerprint = newFingerprint)
+                msg
+            }
         }.onFailure { err ->
             val msg = (err as? CloudSyncException)?.userMessage ?: err.message ?: "云端备份失败"
             store.recordSyncResult(msg, isError = true, updateTimestamp = false)
@@ -111,26 +144,36 @@ class CloudSyncRepository(
             }
             store.setSyncing(true)
             runCatching {
-                val downloaded = providerFactory(config).downloadLatest(
-                    prefix = config.normalizedPrefix,
-                    encrypted = config.encryptionEnabled,
-                ) ?: throw CloudSyncException("云端未找到可恢复的快照文件")
+                syncMutex.withLock {
+                    val downloaded = providerFactory(config).downloadLatest(
+                        prefix = config.normalizedPrefix,
+                        encrypted = config.encryptionEnabled,
+                    ) ?: throw CloudSyncException("云端未找到可恢复的快照文件")
 
-                val snapshot = decodeSnapshot(downloaded.payload, config)
-                val safetyName = saveLocalSafetyBackup(captureSnapshot())
-                replaceLocalDatabase(snapshot)
+                    val snapshot = decodeSnapshot(downloaded.payload, config)
+                    val safetyName = SnapshotRestoreHelper.saveLocalSafetyBackup(
+                        safetyDir,
+                        SnapshotRestoreHelper.captureSnapshot(db),
+                    )
+                    SnapshotRestoreHelper.replaceAllTablesAtomically(db, snapshot)
 
-                val activeTxCount = snapshot.transactions.count { it.deletedAt == null }
-                val activeAccCount = snapshot.accounts.count { it.deletedAt == null }
-                val msg = "已从 ${downloaded.path} 恢复 $activeTxCount 笔账单（恢复前已备份本地数据）"
-                store.recordSyncResult(msg, isError = false, path = downloaded.path)
-                CloudRestoreOutcome(
-                    sourcePath = downloaded.path,
-                    txCount = activeTxCount,
-                    accountCount = activeAccCount,
-                    safetyBackupName = safetyName,
-                    encrypted = downloaded.encrypted,
-                )
+                    val activeTxCount = snapshot.transactions.count { it.deletedAt == null }
+                    val activeAccCount = snapshot.accounts.count { it.deletedAt == null }
+                    val msg = "已从 ${downloaded.path} 恢复 $activeTxCount 笔账单（恢复前已备份本地数据）"
+                    store.recordSyncResult(
+                        msg,
+                        isError = false,
+                        path = downloaded.path,
+                        remoteFingerprint = downloaded.meta?.fingerprint,
+                    )
+                    CloudRestoreOutcome(
+                        sourcePath = downloaded.path,
+                        txCount = activeTxCount,
+                        accountCount = activeAccCount,
+                        safetyBackupName = safetyName,
+                        encrypted = downloaded.encrypted,
+                    )
+                }
             }.onFailure { err ->
                 val msg = (err as? CloudSyncException)?.userMessage ?: err.message ?: "云端恢复失败"
                 store.recordSyncResult(msg, isError = true, updateTimestamp = false)
@@ -144,33 +187,13 @@ class CloudSyncRepository(
         autoSyncJob = autoSyncScope.launch {
             delay(AUTO_SYNC_DEBOUNCE_MS)
             if (isNetworkAvailable()) {
-                backupNow(store.currentConfig(), silent = true)
+                backupNow(store.currentConfig(), silent = true, forceOverwrite = false)
             }
         }
     }
 
     fun safetyBackupCount(): Int =
         safetyDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.size ?: 0
-
-    private suspend fun captureSnapshot(): BackupSnapshot {
-        val dao = db.dao()
-        val qeDao = db.quickEntryDao()
-        val p2Dao = db.phase2Dao()
-        return BackupSnapshot(
-            exportedAt = System.currentTimeMillis(),
-            ledgers = dao.dumpLedgers(),
-            accounts = dao.dumpAccounts(),
-            transactions = dao.dumpTransactions(),
-            postings = dao.dumpPostings(),
-            budgets = dao.dumpBudgets(),
-            reconciliations = dao.dumpReconciliations(),
-            categoryRules = qeDao.dumpCategoryRules(),
-            quickTemplates = qeDao.dumpQuickTemplates(),
-            recurringRules = p2Dao.dumpRecurringRules(),
-            tags = dao.dumpTags(),
-            transactionTags = dao.dumpTransactionTags(),
-        )
-    }
 
     private fun encodeSnapshot(snapshot: BackupSnapshot, config: CloudSyncConfig): ByteArray =
         if (config.encryptionEnabled) {
@@ -188,37 +211,6 @@ class CloudSyncRepository(
             json.decodeFromString(String(jsonBytes, Charsets.UTF_8))
         }
 
-    private suspend fun replaceLocalDatabase(s: BackupSnapshot) {
-        val dao = db.dao()
-        dao.replaceAllData(
-            s.ledgers, s.accounts, s.transactions, s.postings,
-            s.budgets, s.reconciliations, s.tags, s.transactionTags,
-        )
-        val qeDao = db.quickEntryDao()
-        qeDao.clearCategoryRules()
-        qeDao.clearQuickTemplates()
-        if (s.categoryRules.isNotEmpty()) qeDao.insertAllCategoryRules(s.categoryRules)
-        if (s.quickTemplates.isNotEmpty()) qeDao.upsertQuickTemplates(s.quickTemplates)
-        val p2Dao = db.phase2Dao()
-        p2Dao.clearRecurringRules()
-        if (s.recurringRules.isNotEmpty()) p2Dao.upsertRecurringRules(s.recurringRules)
-    }
-
-    private fun saveLocalSafetyBackup(snapshot: BackupSnapshot): String {
-        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss").format(LocalDateTime.now())
-        val file = File(safetyDir, "pre_restore_$stamp.json")
-        file.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
-        pruneSafetyBackups()
-        return file.name
-    }
-
-    private fun pruneSafetyBackups() {
-        val files = safetyDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
-            ?.sortedByDescending { it.lastModified() }
-            ?: return
-        files.drop(MAX_SAFETY_BACKUPS).forEach { runCatching { it.delete() } }
-    }
-
     private fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
         val net = cm.activeNetwork ?: return false
@@ -228,6 +220,5 @@ class CloudSyncRepository(
 
     private companion object {
         const val AUTO_SYNC_DEBOUNCE_MS = 4_000L
-        const val MAX_SAFETY_BACKUPS = 5
     }
 }

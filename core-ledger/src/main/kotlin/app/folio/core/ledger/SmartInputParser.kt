@@ -211,6 +211,22 @@ object SmartInputParser {
         var i = 0
         while (i < len) {
             val c = textNoCard[i]
+            if (c == '¥' || c == '￥' || c in '0'..'9') {
+                val protectedEnd = scanProtectedNumberSequenceEnd(textNoCard, i)
+                if (protectedEnd > i) {
+                    i = protectedEnd
+                    continue
+                }
+                val exprEnd = scanArithmeticExpressionEnd(textNoCard, i)
+                if (exprEnd > i) {
+                    val amount = evaluateArithmeticExpression(textNoCard.substring(i, exprEnd))
+                    amtMinor = if (amount != null && amount.isPositive) amount.minor else 0L
+                    amtStart = i
+                    amtEnd = exprEnd
+                    hasPlusSign = false
+                    break
+                }
+            }
             if (c == '+' || c == '¥' || c == '￥' || c in '0'..'9') {
                 val end = SmartInputScanners.scanNumericEnd(textNoCard, i)
                 if (end > i) {
@@ -223,7 +239,7 @@ object SmartInputParser {
             }
             i++
         }
-        if (amtMinor <= 0L) {
+        if (amtStart < 0) {
             i = 0
             while (i < len) {
                 if (SmartInputScanners.isChineseNumChar(textNoCard[i])) {
@@ -274,6 +290,23 @@ object SmartInputParser {
         var i = 0
         while (i < len) {
             val c = chunk[i]
+            if (c == '¥' || c == '￥' || c in '0'..'9') {
+                val protectedEnd = scanProtectedNumberSequenceEnd(chunk, i)
+                if (protectedEnd > i) {
+                    i = protectedEnd
+                    continue
+                }
+                val exprEnd = scanArithmeticExpressionEnd(chunk, i)
+                if (exprEnd > i) {
+                    if (evaluateArithmeticExpression(chunk.substring(i, exprEnd)) != null) {
+                        if (ends == null) ends = IntArray(4)
+                        if (count == ends.size) ends = ends.copyOf(count * 2)
+                        ends[count++] = exprEnd
+                    }
+                    i = exprEnd
+                    continue
+                }
+            }
             if (c == '+' || c == '¥' || c == '￥' || c in '0'..'9') {
                 val e = SmartInputScanners.scanNumericEnd(chunk, i)
                 if (e > i) {
@@ -299,6 +332,205 @@ object SmartInputParser {
             i++
         }
         return if (count <= 1) null else ends!!.copyOf(count)
+    }
+
+    private fun scanArithmeticExpressionEnd(s: String, start: Int): Int {
+        var pos = start
+        if (pos < s.length && (s[pos] == '¥' || s[pos] == '￥')) pos++
+        val firstEnd = scanArithmeticNumberEnd(s, pos)
+        if (firstEnd < 0) return -1
+        var end = firstEnd
+        var cursor = firstEnd
+        var operatorCount = 0
+        while (cursor < s.length) {
+            var opPos = cursor
+            while (opPos < s.length && s[opPos] <= ' ') opPos++
+            if (opPos >= s.length || !isArithmeticOperator(s[opPos])) break
+            if (s[opPos] == '+' && opPos > cursor && opPos + 1 < s.length &&
+                s[opPos + 1] in '0'..'9'
+            ) {
+                break
+            }
+            var nextPos = opPos + 1
+            while (nextPos < s.length && s[nextPos] <= ' ') nextPos++
+            val nextEnd = scanArithmeticNumberEnd(s, nextPos)
+            if (nextEnd < 0) break
+            cursor = nextEnd
+            end = nextEnd
+            operatorCount++
+        }
+        return if (operatorCount > 0) end else -1
+    }
+
+    private fun scanArithmeticNumberEnd(s: String, start: Int): Int {
+        if (start >= s.length || s[start] !in '0'..'9') return -1
+        var i = start
+        var intDigits = 0
+        while (i < s.length && s[i] in '0'..'9') {
+            if (++intDigits > 8) return -1
+            i++
+        }
+        if (i < s.length && s[i] == '.') {
+            if (i + 1 >= s.length || s[i + 1] !in '0'..'9') return -1
+            i++
+            var fracDigits = 0
+            while (i < s.length && s[i] in '0'..'9') {
+                if (++fracDigits > 2) return -1
+                i++
+            }
+        }
+        return i
+    }
+
+    private fun isArithmeticOperator(c: Char): Boolean =
+        c == '+' || c == '-' || c == '*' || c == '/' || c == '×' || c == '÷' || c == '='
+
+    private fun evaluateArithmeticExpression(raw: String): Money? {
+        val expr = raw.replace("¥", "").replace("￥", "").trim()
+        val eq = expr.indexOf('=')
+        if (eq >= 0) {
+            val left = expr.substring(0, eq).trim()
+            val right = expr.substring(eq + 1).trim()
+            if (scanArithmeticNumberEnd(right, 0) == right.length) {
+                val rightAmount = Money.parse(right)
+                if (rightAmount != null && rightAmount.isPositive) return rightAmount
+            }
+            return evaluateByCalculator(left)
+        }
+        return evaluateByCalculator(expr)
+    }
+
+    private fun evaluateByCalculator(expr: String): Money? =
+        CalculatorEvaluator.evaluate(expr.replace('*', '×').replace('/', '÷'))
+            ?.takeIf { it.isPositive }
+
+    private fun scanProtectedNumberSequenceEnd(s: String, start: Int): Int {
+        if (start >= s.length || s[start] !in '0'..'9') return -1
+        val dateEnd = scanIsoDateLikeEnd(s, start)
+        if (dateEnd > start) return dateEnd
+        val shortDateEnd = scanShortDateLikeEnd(s, start)
+        if (shortDateEnd > start) return shortDateEnd
+        val hasCardLabel = hasCardLabelBefore(s, start)
+        val cardEnd = scanDashedCardLikeEnd(s, start, allowTwoGroups = hasCardLabel)
+        if (cardEnd > start) return cardEnd
+        if (hasCardLabel) return scanArithmeticNumberEnd(s, start)
+        return -1
+    }
+
+    private fun scanIsoDateLikeEnd(s: String, start: Int): Int {
+        val len = s.length
+        if (start + 4 > len) return -1
+        var i = start
+        repeat(4) {
+            if (s[i] !in '0'..'9') return -1
+            i++
+        }
+        if (i < len && s[i] in '0'..'9') return -1
+        if (i >= len || (s[i] != '-' && s[i] != '/')) return -1
+        val sep = s[i++]
+        val monthStart = i
+        var month = 0
+        while (i < len && s[i] in '0'..'9' && i - monthStart < 2) {
+            month = month * 10 + (s[i] - '0')
+            i++
+        }
+        val monthDigits = i - monthStart
+        if (monthDigits == 0 || (i < len && s[i] in '0'..'9') || month !in 1..12) return -1
+        if (i < len && s[i] == sep) {
+            i++
+            val dayStart = i
+            var day = 0
+            while (i < len && s[i] in '0'..'9' && i - dayStart < 2) {
+                day = day * 10 + (s[i] - '0')
+                i++
+            }
+            val dayDigits = i - dayStart
+            if (dayDigits == 0 || (i < len && s[i] in '0'..'9') || day !in 1..31) return -1
+            return scanOptionalTimeEnd(s, i)
+        }
+        return i
+    }
+
+    private fun scanShortDateLikeEnd(s: String, start: Int): Int {
+        if (start > 0 && (s[start - 1] in '0'..'9' || s[start - 1] == '.')) return -1
+        var i = start
+        val monthStart = i
+        var month = 0
+        while (i < s.length && s[i] in '0'..'9' && i - monthStart < 2) {
+            month = month * 10 + (s[i] - '0')
+            i++
+        }
+        val monthDigits = i - monthStart
+        if (monthDigits == 0 || month !in 1..12) return -1
+        if (i >= s.length || (s[i] != '-' && s[i] != '/')) return -1
+        i++
+        val dayStart = i
+        var day = 0
+        while (i < s.length && s[i] in '0'..'9' && i - dayStart < 2) {
+            day = day * 10 + (s[i] - '0')
+            i++
+        }
+        if (i - dayStart != 2 || day !in 1..31) return -1
+        if (i < s.length) {
+            val next = s[i]
+            if (next in '0'..'9' || next == '.' || isArithmeticOperator(next)) return -1
+        }
+        return i
+    }
+
+    private fun scanOptionalTimeEnd(s: String, dateEnd: Int): Int {
+        var i = dateEnd
+        while (i < s.length && s[i] <= ' ') i++
+        val hourStart = i
+        while (i < s.length && s[i] in '0'..'9' && i - hourStart < 2) i++
+        val hourDigits = i - hourStart
+        if (hourDigits == 0 || i >= s.length || s[i] != ':') return dateEnd
+        i++
+        val minuteStart = i
+        var minute = 0
+        while (i < s.length && s[i] in '0'..'9' && i - minuteStart < 2) {
+            minute = minute * 10 + (s[i] - '0')
+            i++
+        }
+        if (i - minuteStart != 2 || minute !in 0..59) return dateEnd
+        if (i < s.length && s[i] == ':') {
+            val secondStart = i + 1
+            var j = secondStart
+            var second = 0
+            while (j < s.length && s[j] in '0'..'9' && j - secondStart < 2) {
+                second = second * 10 + (s[j] - '0')
+                j++
+            }
+            if (j - secondStart == 2 && second in 0..59) i = j
+        }
+        return i
+    }
+
+    private fun scanDashedCardLikeEnd(s: String, start: Int, allowTwoGroups: Boolean): Int {
+        var i = start
+        var groups = 0
+        var totalDigits = 0
+        var end = -1
+        while (i < s.length) {
+            val groupStart = i
+            while (i < s.length && s[i] in '0'..'9') i++
+            val digits = i - groupStart
+            if (digits !in 4..6) break
+            groups++
+            totalDigits += digits
+            end = i
+            if (i >= s.length || s[i] != '-') break
+            i++
+        }
+        if (groups < 2) return -1
+        if (totalDigits !in 12..19 && !(allowTwoGroups && totalDigits in 8..19)) return -1
+        return end
+    }
+
+    private fun hasCardLabelBefore(s: String, start: Int): Boolean {
+        var i = start - 1
+        while (i >= 0 && s[i] <= ' ') i--
+        return i >= 1 && s[i] == '号' && (s[i - 1] == '尾' || s[i - 1] == '卡')
     }
 
     private fun hasCardPrefix(s: String, idx: Int): Boolean {

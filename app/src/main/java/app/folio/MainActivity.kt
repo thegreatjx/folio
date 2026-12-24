@@ -205,6 +205,7 @@ private fun FolioRootScaffold(
                     onOpenBudgetHub = { tab -> budgetHubInitialTab = tab },
                     onConfirmRecurring = vm::confirmRecurring,
                     onOpenQuickAdd = openQuickAdd,
+                    onToggleHide = vm::toggleHideAmounts,
                     onDeleteTx = vm::deleteTransaction,
                     onUpdateTx = { d, t, done -> vm.updateTransaction(d, t, done) },
                     onRefundTx = vm::createRefund,
@@ -248,6 +249,7 @@ private fun FolioRootScaffold(
                 AccountsScreen(
                     state = tabState,
                     isActiveTab = currentTab == 2,
+                    onToggleHide = vm::toggleHideAmounts,
                     onReconcile = vm::reconcileAccount,
                     onOpenAddAccount = { showAddAccount = true },
                     onQuickIncome = { editorArgs = EditorLaunchArgs(tabOverride = 1, accountOverride = it.id) },
@@ -272,7 +274,6 @@ private fun FolioRootScaffold(
                     state = tabState,
                     cloudSyncState = cloudSyncState,
                     aiState = aiState,
-                    onToggleHide = vm::toggleHideAmounts,
                     onOpenLedgerManager = { showLedgerManager = true },
                     onOpenBudgetHub = { tab -> budgetHubInitialTab = tab },
                     onOpenCloudSync = { showCloudSync = true },

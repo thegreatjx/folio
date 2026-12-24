@@ -19,7 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -235,31 +237,35 @@ internal fun EditorKeypadSection(
     val expr = exprState.value
     val evaluated = remember(expr) { CalculatorEvaluator.evaluate(expr) }
     val hasOperator = remember(expr) { expr.drop(1).any { it in CALC_OPS } }
+    var isNoteFocused by remember { mutableStateOf(false) }
 
     EditorInputDock(
         note, notePlaceholder, onNoteChange, onSwitchToText, selectedTags, onOpenTags,
         chosenDateTime, today, onOpenDateTime, primaryAccountName, showAccountChip, onOpenAccount,
         showExpenseExtras, isReimbursePending, onToggleReimburse, discount, onOpenDiscount, errorMsg,
+        onNoteFocusChanged = { isNoteFocused = it },
     )
 
-    EditorCompactKeypad(
-        hasOperator = hasOperator,
-        confirmEnabled = evaluated != null && evaluated.isPositive,
-        onKey = { k ->
-            onClearError()
-            val cur = exprState.value
-            if (k.length == 1 && k[0] in CALC_OPS) {
-                if (cur.isEmpty()) return@EditorCompactKeypad
-                if (cur.last() in CALC_OPS) { exprState.value = cur.dropLast(1) + k; return@EditorCompactKeypad }
-            }
-            if (k == "." && '.' in cur.takeLastWhile { it !in CALC_OPS }) return@EditorCompactKeypad
-            if (cur.length < 20) exprState.value = cur + k
-        },
-        onBackspace = { val cur = exprState.value; if (cur.isNotEmpty()) exprState.value = cur.dropLast(1) },
-        onClear = { exprState.value = ""; onClearError() },
-        onEvaluateOrConfirm = {
-            if (hasOperator) CalculatorEvaluator.evaluate(exprState.value)?.let { exprState.value = it.formatPlainInput() } ?: onError("表达式无法计算")
-            else onSubmit(evaluated)
-        },
-    )
+    if (!isNoteFocused) {
+        EditorCompactKeypad(
+            hasOperator = hasOperator,
+            confirmEnabled = evaluated != null && evaluated.isPositive,
+            onKey = { k ->
+                onClearError()
+                val cur = exprState.value
+                if (k.length == 1 && k[0] in CALC_OPS) {
+                    if (cur.isEmpty()) return@EditorCompactKeypad
+                    if (cur.last() in CALC_OPS) { exprState.value = cur.dropLast(1) + k; return@EditorCompactKeypad }
+                }
+                if (k == "." && '.' in cur.takeLastWhile { it !in CALC_OPS }) return@EditorCompactKeypad
+                if (cur.length < 20) exprState.value = cur + k
+            },
+            onBackspace = { val cur = exprState.value; if (cur.isNotEmpty()) exprState.value = cur.dropLast(1) },
+            onClear = { exprState.value = ""; onClearError() },
+            onEvaluateOrConfirm = {
+                if (hasOperator) CalculatorEvaluator.evaluate(exprState.value)?.let { exprState.value = it.formatPlainInput() } ?: onError("表达式无法计算")
+                else onSubmit(evaluated)
+            },
+        )
+    }
 }

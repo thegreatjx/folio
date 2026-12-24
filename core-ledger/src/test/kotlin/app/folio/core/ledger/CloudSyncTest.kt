@@ -1,9 +1,12 @@
 package app.folio.core.ledger
 
 import app.folio.core.ledger.sync.CloudProtocol
+import app.folio.core.ledger.sync.CloudBackupProvider
 import app.folio.core.ledger.sync.CloudSyncConfig
 import app.folio.core.ledger.sync.CloudSyncException
 import app.folio.core.ledger.sync.CloudSyncPaths
+import app.folio.core.ledger.sync.CloudConnectionCheckResult
+import app.folio.core.ledger.sync.RemoteObjectMeta
 import app.folio.core.ledger.sync.S3BackupProvider
 import app.folio.core.ledger.sync.S3SigV4Signer
 import app.folio.core.ledger.sync.SnapshotZipCodec
@@ -21,6 +24,7 @@ import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
@@ -35,6 +39,64 @@ class CloudSyncTest {
         assertEquals("shili/history/2026-12-23.enc", CloudSyncPaths.historyPath("shili", date, encrypted = true))
         assertEquals("my/ledger/latest.zip", CloudSyncPaths.latestPath("/my/ledger/", encrypted = false))
         assertEquals("shili/latest.json", CloudSyncPaths.latestJsonFallbackPath("shili"))
+    }
+
+    @Test
+    fun secondLevelHistoryPathsDoNotOverwriteSameDayBackups() {
+        val morning = LocalDateTime.of(2026, 12, 23, 9, 30, 15)
+        val evening = LocalDateTime.of(2026, 12, 23, 21, 45, 59)
+        assertEquals("shili/history/20261223_093015.zip", CloudSyncPaths.historyPath("shili", morning, encrypted = false))
+        assertEquals("shili/history/20261223_214559.zip", CloudSyncPaths.historyPath("shili", evening, encrypted = false))
+        assertEquals("my/ledger/history/20261223_093015.enc", CloudSyncPaths.historyPath("/my/ledger/", morning, encrypted = true))
+        assertFalse(
+            CloudSyncPaths.historyPath("shili", morning, encrypted = false) ==
+                CloudSyncPaths.historyPath("shili", evening, encrypted = false),
+        )
+        assertEquals(
+            "shili/history/2026-12-23.zip",
+            CloudSyncPaths.historyPath("shili", LocalDate.of(2026, 12, 23), encrypted = false),
+        )
+    }
+
+    @Test
+    fun remoteObjectMetaFingerprintPrefersEtagThenFallsBackToSizeAndTime() {
+        assertEquals(
+            "etag-123",
+            RemoteObjectMeta("shili/latest.zip", contentLength = 10L, lastModified = "yesterday", etag = " etag-123 ").fingerprint,
+        )
+        assertEquals(
+            "Mon, 23 Dec 2026 01:30:00 GMT|2048",
+            RemoteObjectMeta("shili/latest.zip", contentLength = 2048L, lastModified = " Mon, 23 Dec 2026 01:30:00 GMT ").fingerprint,
+        )
+        assertEquals("2048", RemoteObjectMeta("shili/latest.zip", contentLength = 2048L).fingerprint)
+        assertEquals("Mon, 23 Dec 2026", RemoteObjectMeta("shili/latest.zip", lastModified = "Mon, 23 Dec 2026").fingerprint)
+        assertNull(RemoteObjectMeta("shili/latest.zip").fingerprint)
+        assertNull(RemoteObjectMeta("shili/latest.zip", etag = "   ", lastModified = "  ").fingerprint)
+    }
+
+    @Test
+    fun uploadSnapshotWritesHistoryBeforeLatest() {
+        val uploaded = ArrayList<String>()
+        val provider = object : CloudBackupProvider {
+            override val protocol: CloudProtocol = CloudProtocol.WEBDAV
+            override fun testConnection(): CloudConnectionCheckResult = CloudConnectionCheckResult(true, "ok")
+            override fun uploadObject(path: String, data: ByteArray, contentType: String) {
+                uploaded.add(path)
+            }
+            override fun downloadObject(path: String): ByteArray? = null
+            override fun headObject(path: String): RemoteObjectMeta? = null
+        }
+
+        val dateTime = LocalDateTime.of(2026, 12, 23, 9, 30, 15)
+        val result = provider.uploadSnapshot("shili", dateTime, encrypted = false, payload = byteArrayOf(1, 2, 3))
+        assertEquals(listOf("shili/history/20261223_093015.zip", "shili/latest.zip"), uploaded)
+        assertEquals("shili/latest.zip", result.latestPath)
+        assertEquals("shili/history/20261223_093015.zip", result.historyPath)
+
+        uploaded.clear()
+        val legacy = provider.uploadSnapshot("shili", LocalDate.of(2026, 12, 23), encrypted = true, payload = byteArrayOf(4))
+        assertEquals(listOf("shili/history/2026-12-23.enc", "shili/latest.enc"), uploaded)
+        assertEquals("shili/latest.enc", legacy.latestPath)
     }
 
     @Test

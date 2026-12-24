@@ -11,10 +11,11 @@ import app.folio.feature.quickentry.data.QuickEntryRepository
 import app.folio.feature.sync.data.CloudSyncConfigStore
 import app.folio.feature.sync.data.CloudSyncRepository
 import app.folio.feature.transfer.data.BillTransferRepository
+import java.io.File
 
 class FolioApp : Application() {
     val database: FolioDatabase by lazy { FolioDatabase.build(this) }
-    val repository: FolioRepository by lazy { FolioRepository(database) }
+    val repository: FolioRepository by lazy { FolioRepository(database, File(filesDir, "safety_backups")) }
     val quickEntryRepository: QuickEntryRepository by lazy { QuickEntryRepository(database) }
     val budgetRecurringRepository: BudgetRecurringRepository by lazy { BudgetRecurringRepository(database, repository) }
     val billTransferRepository: BillTransferRepository by lazy { BillTransferRepository(database) }

@@ -12,6 +12,7 @@ import app.folio.core.ledger.transfer.ImportedTxDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -129,11 +130,12 @@ class BillImportTransferTest {
         assertEquals(BillSourceTemplate.ALIPAY, result.template)
         assertEquals(3, result.totalParsed)
         assertEquals(1, result.duplicateCount)
-        assertEquals(1, result.skippedCount)
+        assertEquals(2, result.skippedCount)
         assertTrue(result.rows[0].isDuplicate)
         assertEquals("cat-food", result.rows[0].matchedCategoryId)
         assertEquals(ImportedTxDirection.REFUND, result.rows[1].direction)
-        assertEquals(ImportedTxDirection.TRANSFER, result.rows[2].direction)
+        assertEquals(ImportedTxDirection.IGNORE, result.rows[2].direction)
+        assertNull(result.rows[2].matchedToAccountId)
     }
 
     @Test
@@ -153,7 +155,8 @@ class BillImportTransferTest {
         assertEquals("cat-food", result.rows[0].matchedCategoryId)
         assertEquals("acc-cash", result.rows[0].matchedAccountId)
         assertEquals("cat-salary", result.rows[1].matchedCategoryId)
-        assertEquals(ImportedTxDirection.TRANSFER, result.rows[2].direction)
+        assertEquals(ImportedTxDirection.IGNORE, result.rows[2].direction)
+        assertNull(result.rows[2].matchedToAccountId)
     }
 
     @Test
@@ -210,6 +213,30 @@ class BillImportTransferTest {
         assertEquals(BillSourceTemplate.CUSTOM, mapped.template)
         assertEquals(4, mapped.totalParsed)
         assertEquals("cat-food", mapped.rows[0].matchedCategoryId)
+    }
+
+    @Test
+    fun unknownTransferTargetIsSkippedAndImportableCountMatchesDrafts() {
+        val csv = """
+            时间,分类,类型,金额,账户1,账户2,备注
+            2026-11-15 19:20:00,转账,转账,800.00,招商银行储蓄卡,支付宝余额,转入余额
+            2026-11-16 10:00:00,转账,转账,120.00,招商银行储蓄卡,未知银行,转入未知
+        """.trimIndent()
+
+        val result = parser.inspectAndParse("qianji_unknown_transfer.csv", csv.toByteArray(Charsets.UTF_8), null, ctx())
+            as BillImportResult.Ready
+
+        assertEquals(2, result.totalParsed)
+        assertEquals(1, result.skippedCount)
+        assertEquals(ImportedTxDirection.TRANSFER, result.rows[0].direction)
+        assertEquals("acc-ali", result.rows[0].matchedToAccountId)
+        assertEquals(ImportedTxDirection.IGNORE, result.rows[1].direction)
+        assertNull(result.rows[1].matchedToAccountId)
+        assertEquals(1, result.importableCount)
+
+        val drafts = DefaultBillImportParser.buildDrafts(result.rows, ctx())
+        assertEquals(result.importableCount, drafts.size)
+        assertEquals(1, drafts.size)
     }
 
     @Test

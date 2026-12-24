@@ -36,7 +36,6 @@ import app.folio.ui.FolioUiState
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HairlineDivider
-import app.folio.ui.components.LabeledSwitchRow
 import app.folio.ui.components.pressScaleClickable
 import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
@@ -49,7 +48,6 @@ fun ProfileScreen(
     state: FolioUiState,
     cloudSyncState: CloudSyncStoredState,
     aiState: AiStoredState,
-    onToggleHide: () -> Unit,
     onOpenLedgerManager: () -> Unit,
     onOpenBudgetHub: (Int) -> Unit,
     onOpenCloudSync: () -> Unit,
@@ -223,14 +221,6 @@ fun ProfileScreen(
                         accentValue = false,
                         warnValue = false,
                         onClick = { onOpenSubPage(ProfileSubPage.APPEARANCE) },
-                    )
-                    HairlineDivider(startIndent = 48.dp)
-                    LabeledSwitchRow(
-                        title = "隐藏金额显示",
-                        subtitle = "公共场合查看时自动遮盖数字",
-                        checked = state.prefs.hideAmounts,
-                        onCheckedChange = { onToggleHide() },
-                        icon = if (state.prefs.hideAmounts) FolioIcons.EyeOff else FolioIcons.Eye,
                     )
                 }
             }
