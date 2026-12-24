@@ -145,17 +145,17 @@ internal fun HeatmapCalendarSection(
                             )
                             if (isMonth && exp.isPositive) {
                                 Text(
-                                    if (masked) "••" else "-${formatCompactYuan(exp)}",
+                                    if (masked) "••••" else "-${formatCompactYuan(exp)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp, fontFeatureSettings = FolioTabularFeatures),
-                                    color = if (isSelected) colors.onAccent.copy(alpha = 0.9f) else colors.inkSecondary,
+                                    color = if (isSelected) colors.onAccent.copy(alpha = 0.9f) else if (masked) colors.maskInk else colors.inkSecondary,
                                     maxLines = 1,
                                 )
                             }
                             if (isMonth && inc.isPositive) {
                                 Text(
-                                    if (masked) "••" else "+${formatCompactYuan(inc)}",
+                                    if (masked) "••••" else "+${formatCompactYuan(inc)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp, fontFeatureSettings = FolioTabularFeatures),
-                                    color = if (isSelected) colors.onAccent else colors.income,
+                                    color = if (isSelected) colors.onAccent else if (masked) colors.maskInk else colors.income,
                                     maxLines = 1,
                                 )
                             }

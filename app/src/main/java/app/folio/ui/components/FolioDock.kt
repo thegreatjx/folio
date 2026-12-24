@@ -54,7 +54,8 @@ fun FloatingNavDock(
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
-                0.42f to colors.canvas.copy(alpha = 0.88f),
+                0.26f to colors.canvas.copy(alpha = 0.42f),
+                0.56f to colors.canvas.copy(alpha = 0.90f),
                 1.0f to colors.canvas,
             ),
         )

@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -68,9 +69,10 @@ fun CopilotImmersionHeader(
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.00f to colors.headerGradientStart,
-                0.38f to colors.headerGradientMid,
-                0.68f to colors.headerGradientEnd,
-                0.92f to colors.canvas.copy(alpha = 0.94f),
+                0.32f to colors.headerGradientMid,
+                0.56f to colors.headerGradientEnd,
+                0.78f to lerp(colors.headerGradientEnd, colors.canvas, 0.58f),
+                0.92f to colors.canvas.copy(alpha = 0.96f),
                 1.00f to colors.canvas,
             ),
         )

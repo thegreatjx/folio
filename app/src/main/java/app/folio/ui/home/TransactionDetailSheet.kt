@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.*
@@ -148,16 +149,17 @@ private fun DetailReceiptCard(
             Text(tx.title, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
                 modifier = Modifier.pressScaleClickable(pressedScale = 0.97f, haptic = FolioHaptic.TICK, onClick = onToggleReveal),
             ) {
                 AmountText(
                     money = tx.displayAmount,
-                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp),
+                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp),
                     color = when { tx.isIncomeDisplay -> colors.income; tx.isExpenseDisplay -> colors.inkPrimary; else -> colors.transfer },
                     showSign = tx.isIncomeDisplay, masked = masked,
+                    maskDots = 6,
                 )
-                if (masked) Icon(FolioIcons.Eye, "临时查看金额", Modifier.size(18.dp), colors.inkTertiary)
+                if (masked) Icon(FolioIcons.Eye, "临时查看金额", Modifier.size(20.dp), colors.inkTertiary)
             }
             refundState?.let { RefundSummaryBanner(it, masked) }
             if (tx.kind == TransactionKind.REIMBURSE_ADVANCE && reimburseState != null) {
@@ -287,6 +289,6 @@ private fun ReceiptMetaRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Top) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
         Spacer(Modifier.width(FolioSpacing.lg))
-        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.inkPrimary, modifier = Modifier.weight(1f, fill = false))
+        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.inkPrimary, textAlign = TextAlign.End, modifier = Modifier.weight(1f, fill = false))
     }
 }

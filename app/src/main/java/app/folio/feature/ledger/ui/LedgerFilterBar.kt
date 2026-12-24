@@ -69,7 +69,7 @@ fun RunningTotalsBar(
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = FolioTabularFeatures,
             ),
-            color = if (totals.net.isNegative) colors.danger else colors.income,
+            color = if (masked) colors.maskInk else if (totals.net.isNegative) colors.danger else colors.income,
             maxLines = 1,
         )
     }

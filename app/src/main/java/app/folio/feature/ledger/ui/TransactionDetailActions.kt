@@ -55,10 +55,10 @@ fun RefundSummaryBanner(refundState: LinkedRefundState, masked: Boolean = false)
             fontWeight = FontWeight.SemiBold,
             fontFeatureSettings = FolioTabularFeatures,
         ),
-        color = colors.income,
+        color = if (masked) colors.maskInk else colors.income,
         modifier = Modifier
             .clip(RoundedCornerShape(FolioRadii.tag))
-            .background(colors.incomeSoft)
+            .background(if (masked) colors.surfaceSubtle else colors.incomeSoft)
             .padding(horizontal = FolioSpacing.md, vertical = 5.dp),
     )
 }
@@ -72,10 +72,10 @@ fun ReimburseSummaryBanner(reimburseState: LinkedReimburseState, masked: Boolean
             fontWeight = FontWeight.SemiBold,
             fontFeatureSettings = FolioTabularFeatures,
         ),
-        color = if (reimburseState.remainingReceivable.isZero) colors.income else colors.warning,
+        color = if (masked) colors.maskInk else if (reimburseState.remainingReceivable.isZero) colors.income else colors.warning,
         modifier = Modifier
             .clip(RoundedCornerShape(FolioRadii.tag))
-            .background(if (reimburseState.remainingReceivable.isZero) colors.incomeSoft else colors.warningSoft)
+            .background(if (masked) colors.surfaceSubtle else if (reimburseState.remainingReceivable.isZero) colors.incomeSoft else colors.warningSoft)
             .padding(horizontal = FolioSpacing.md, vertical = 5.dp),
     )
 }
@@ -182,7 +182,7 @@ fun ReimburseSettleActionCard(
                     onSelect = { settleModeIdx = it },
                 )
                 if (settleModeIdx == 0) {
-                    Text("未报销差额 ${(remaining - parsed!!).format()} 计入个人支出：", style = MaterialTheme.typography.labelSmall, color = colors.warning)
+                    Text("未报销差额 ${(remaining - parsed!!).format()} 计入个人支出：", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.warning)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(FolioSpacing.sm)) {
                         expenseCategories.take(10).forEach { cat ->
                             FilterPill(cat.name, cat.id == shortfallCatId, { shortfallCatId = cat.id })

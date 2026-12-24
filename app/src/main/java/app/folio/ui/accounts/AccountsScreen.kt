@@ -97,40 +97,42 @@ fun AccountsScreen(
             verticalArrangement = Arrangement.Top,
         ) {
             item(key = "header", contentType = "header") {
-                Box(Modifier.fillMaxWidth().padding(bottom = FolioSpacing.lg)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.screenHorizontal, bottom = FolioSpacing.sectionGap),
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = FolioSpacing.screenHorizontal, end = FolioSpacing.md, top = FolioSpacing.xs)
-                            .heightIn(min = 48.dp),
+                            .padding(top = FolioSpacing.xs)
+                            .heightIn(min = 44.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("资产", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "资产",
+                            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 20.sp, fontFeatureSettings = FolioTabularFeatures),
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.offset(x = 5.dp),
+                        ) {
                             ImmersionIconButton(
                                 icon = FolioIcons.Search,
                                 onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
                                 contentDescription = "搜索账户",
                                 active = showSearch || searchQuery.isNotEmpty(),
                             )
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onOpenAddAccount),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.immersionPillBg),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(FolioIcons.Plus, "添加账户", Modifier.size(19.dp), colors.immersionPillFg)
-                                }
-                            }
+                            ImmersionIconButton(
+                                icon = FolioIcons.Plus,
+                                onClick = onOpenAddAccount,
+                                contentDescription = "添加账户",
+                            )
                         }
                     }
                 }
@@ -429,6 +431,6 @@ private fun NetWorthSubTile(label: String, money: Money, color: Color, masked: B
         verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-        AmountText(money, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp), color = color, masked = masked)
+        AmountText(money, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = color, masked = masked)
     }
 }

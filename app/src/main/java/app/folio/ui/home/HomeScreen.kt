@@ -47,6 +47,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import java.time.LocalDate
 
+private val MASKED_SPARKLINE_PLACEHOLDER = listOf(0.42f, 0.45f, 0.43f, 0.46f, 0.44f, 0.47f, 0.45f)
+
 @Composable
 fun HomeScreen(
     state: FolioUiState,
@@ -300,7 +302,7 @@ private fun HomeBalanceHeroCard(state: FolioUiState, masked: Boolean, onToggleHi
                     modifier = Modifier
                         .size(44.dp)
                         .pressScaleClickable(pressedScale = 0.92f, haptic = FolioHaptic.TICK, onClick = onToggleHide),
-                    contentAlignment = Alignment.TopEnd,
+                    contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
@@ -323,7 +325,11 @@ private fun HomeBalanceHeroCard(state: FolioUiState, masked: Boolean, onToggleHi
                 )
                 if (state.monthly.last7DaysExpense.any { it > 0f }) {
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
-                        HeroSparkline(state.monthly.last7DaysExpense, Modifier.width(84.dp).height(34.dp), colors.accent)
+                        HeroSparkline(
+                            values = if (masked) MASKED_SPARKLINE_PLACEHOLDER else state.monthly.last7DaysExpense,
+                            modifier = Modifier.width(84.dp).height(34.dp),
+                            lineColor = if (masked) colors.inkTertiary.copy(alpha = 0.65f) else colors.accent,
+                        )
                         Text("近7日支出", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
                     }
                 }

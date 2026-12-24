@@ -83,17 +83,19 @@ fun HeroAmountText(
     modifier: Modifier = Modifier,
     color: Color = LocalFolioColors.current.inkPrimary,
     masked: Boolean = LocalPrivacyMode.current,
+    maskDots: Int = 6,
 ) {
     if (masked) {
         Text(
-            "••••",
+            "•".repeat(maskDots.coerceIn(1, 12)),
             modifier,
-            color = color,
+            color = LocalFolioColors.current.maskInk,
             maxLines = 1,
             style = MaterialTheme.typography.displaySmall.copy(
-                fontSize = 36.sp,
+                fontSize = 30.sp,
+                lineHeight = 44.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.8).sp,
+                letterSpacing = 2.sp,
                 fontFeatureSettings = FolioTabularFeatures,
             ),
         )
@@ -141,9 +143,19 @@ fun AmountText(
     showSign: Boolean = false,
     masked: Boolean = LocalPrivacyMode.current,
     softWrap: Boolean = false,
+    maskDots: Int = 4,
 ) {
     if (masked) {
-        Text("••••", modifier, color = color, maxLines = 1, style = style.copy(fontFeatureSettings = FolioTabularFeatures))
+        Text(
+            "•".repeat(maskDots.coerceIn(1, 12)),
+            modifier,
+            color = LocalFolioColors.current.maskInk,
+            maxLines = 1,
+            style = style.copy(
+                letterSpacing = if (maskDots >= 6) 2.sp else 1.sp,
+                fontFeatureSettings = FolioTabularFeatures,
+            ),
+        )
         return
     }
     val (sign, intPart, decPart) = remember(money.minor, showSign) { formatMoneyParts(money, showSign) }

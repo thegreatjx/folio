@@ -52,10 +52,10 @@ internal fun DayLedgerHeaderRow(
         Text(dateLabel, style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary, maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
             if (dayIncome.isPositive) {
-                Text("收 ${if (masked) "••••" else dayIncome.format()}", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.income, maxLines = 1)
+                Text("收 ${if (masked) "••••" else dayIncome.format()}", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = if (masked) colors.maskInk else colors.income, maxLines = 1)
             }
             if (dayExpense.isPositive) {
-                Text("支 ${if (masked) "••••" else dayExpense.format()}", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary, maxLines = 1)
+                Text("支 ${if (masked) "••••" else dayExpense.format()}", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = if (masked) colors.maskInk else colors.inkSecondary, maxLines = 1)
             }
         }
     }
@@ -182,7 +182,14 @@ fun TransactionRow(
                     verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs),
                 ) {
                     if (item.subtitle.isNotBlank()) {
-                        Text(item.subtitle, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = colors.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            item.subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
                     }
                     if (showExcludeBadge) {
                         TransactionMetaBadge("不计收支", colors.inkTertiary, colors.surfaceSubtle)
@@ -201,7 +208,7 @@ fun TransactionRow(
                         }
                     }
                     if (item.discount.isPositive) {
-                        TransactionMetaBadge("省 ${if (masked) "••" else item.discount.format()}", colors.accent, colors.accentSoft, tabular = true)
+                        TransactionMetaBadge("省 ${if (masked) "••••" else item.discount.format()}", if (masked) colors.maskInk else colors.accent, if (masked) colors.surfaceSubtle else colors.accentSoft, tabular = true)
                     }
                 }
             }

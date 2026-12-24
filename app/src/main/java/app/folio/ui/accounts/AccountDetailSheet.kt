@@ -183,11 +183,13 @@ internal fun ReconcileAccountSheet(account: AccountModel, onDismiss: () -> Unit,
             Text(
                 when {
                     d.isZero -> "与当前余额一致 ✓"
+                    privacyMasked && d.isPositive -> "将调增 ••••（生成余额调整记录，不计入收支）"
+                    privacyMasked -> "将调减 ••••（生成余额调整记录，不计入收支）"
                     d.isPositive -> "将调增 +${d.format()}（生成余额调整记录，不计入收支）"
                     else -> "将调减 ${d.format()}（生成余额调整记录，不计入收支）"
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
-                color = if (d.isNegative) colors.danger else colors.income,
+                color = if (privacyMasked && !d.isZero) colors.maskInk else if (d.isNegative) colors.danger else colors.income,
             )
         }
         PrimaryActionButton(

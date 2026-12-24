@@ -130,7 +130,7 @@ private fun ActionDockTile(
         modifier = modifier
             .clip(RoundedCornerShape(FolioRadii.control))
             .background(colors.surface)
-            .border(0.5.dp, colors.hairline, RoundedCornerShape(FolioRadii.control))
+            .border(Dp.Hairline, colors.hairline, RoundedCornerShape(FolioRadii.control))
             .pressScaleClickable(pressedScale = 0.96f, haptic = FolioHaptic.TICK, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

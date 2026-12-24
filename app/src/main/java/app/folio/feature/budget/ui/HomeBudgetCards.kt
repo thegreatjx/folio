@@ -68,7 +68,7 @@ fun HomeBudgetPaceCard(
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = FolioTabularFeatures,
                     ),
-                    color = paceColor(total.status, colors),
+                    color = if (masked) colors.maskInk else paceColor(total.status, colors),
                 )
             }
 
@@ -92,6 +92,7 @@ fun HomeBudgetPaceCard(
                             fontFeatureSettings = FolioTabularFeatures,
                         ),
                         color = when {
+                            masked -> colors.maskInk
                             disposable != null && disposable.isNegative -> colors.danger
                             else -> colors.inkSecondary
                         },
@@ -101,14 +102,14 @@ fun HomeBudgetPaceCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (snapshot.pendingRecurringTotal.isPositive) {
                             Text(
-                                "待扣 ${if (masked) "••" else snapshot.pendingRecurringTotal.format()}",
+                                "待扣 ${if (masked) "••••" else snapshot.pendingRecurringTotal.format()}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
-                                color = colors.warning,
+                                color = if (masked) colors.maskInk else colors.warning,
                             )
                             Spacer(Modifier.width(FolioSpacing.xs))
                         } else if (total.hasRolloverDelta) {
                             Text(
-                                "上月滚入 ${if (masked) "••" else total.rolloverCarryIn.format(showSign = true)}",
+                                "上月滚入 ${if (masked) "••••" else total.rolloverCarryIn.format(showSign = true)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
                                 color = colors.inkTertiary,
                             )

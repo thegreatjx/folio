@@ -27,12 +27,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.feature.ai.data.AiStoredState
@@ -43,6 +46,7 @@ import app.folio.ui.components.CopilotStatusBarScrim
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HairlineDivider
+import app.folio.ui.components.HeroSurfaceCard
 import app.folio.ui.components.pressScaleClickable
 import app.folio.ui.components.rowPressClickable
 import app.folio.ui.icons.FolioIcons
@@ -100,23 +104,28 @@ fun ProfileScreen(
                 end = FolioSpacing.screenHorizontal,
                 bottom = FolioSpacing.dockBottomClearance,
             ),
-            verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(FolioSpacing.sectionGap),
         ) {
             item(key = "top_title", contentType = "header") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = FolioSpacing.xs),
+                        .padding(top = FolioSpacing.xs)
+                        .heightIn(min = 44.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text("我的", style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1)
+                    Text(
+                        "我的",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 20.sp, fontFeatureSettings = FolioTabularFeatures),
+                        color = Color.White,
+                        maxLines = 1,
+                    )
                 }
             }
 
             item(key = "profile_header", contentType = "profile_summary") {
-                FolioCard {
+                HeroSurfaceCard {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl),
                         verticalArrangement = Arrangement.spacedBy(FolioSpacing.lg),
@@ -160,7 +169,21 @@ fun ProfileScreen(
                         )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             stats.forEachIndexed { idx, (label, value) ->
-                                if (idx > 0) Box(Modifier.width(0.5.dp).height(28.dp).background(colors.hairline))
+                                if (idx > 0) {
+                                    Box(
+                                        Modifier
+                                            .width(1.dp)
+                                            .height(28.dp)
+                                            .drawBehind {
+                                                drawLine(
+                                                    color = colors.hairline,
+                                                    start = Offset(size.width / 2f, 0f),
+                                                    end = Offset(size.width / 2f, size.height),
+                                                    strokeWidth = Dp.Hairline.toPx().coerceAtLeast(1f),
+                                                )
+                                            },
+                                    )
+                                }
                                 Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
                                     Text(
                                         value,
@@ -209,7 +232,7 @@ fun ProfileScreen(
                             title = "云端同步",
                             trailingText = syncSummary,
                             accentValue = cloudSyncState.config.isConfigured,
-                            warnValue = !cloudSyncState.config.isConfigured,
+                            warnValue = false,
                             onClick = onOpenCloudSync,
                         )
                         HairlineDivider(startIndent = 48.dp)
@@ -298,7 +321,7 @@ private fun ProfileGridItem(
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(FolioRadii.cardInner))
                 .background(colors.surfaceSubtle),
             contentAlignment = Alignment.Center,
         ) {
@@ -344,7 +367,7 @@ private fun ProfileNavRow(
             Box(
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(FolioRadii.tag))
                     .background(colors.surfaceSubtle),
                 contentAlignment = Alignment.Center,
             ) {
@@ -358,7 +381,7 @@ private fun ProfileNavRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures),
                 color = when {
                     warnValue -> colors.warning
-                    accentValue -> colors.accent
+                    accentValue -> colors.inkSecondary
                     else -> colors.inkTertiary
                 },
             )

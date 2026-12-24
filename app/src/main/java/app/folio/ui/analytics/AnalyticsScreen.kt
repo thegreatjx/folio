@@ -235,7 +235,7 @@ private fun PeriodOverviewCard(report: AnalyticsReport, masked: Boolean) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("日均支出 ${if (masked) "••••" else report.dailyAverageExpense.format()}", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary)
                 val rateText = report.savingsRate?.let { "${(it * 100.0).roundToInt()}%" } ?: "--"
-                Text("结余率 $rateText · ${report.txCount} 笔", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary)
+                Text("结余率 ${if (masked) "••••" else rateText} · ${report.txCount} 笔", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary)
             }
         }
     }
@@ -255,7 +255,7 @@ internal fun MetricCol(
     val colors = LocalFolioColors.current
     Column(modifier, Arrangement.spacedBy(FolioSpacing.xs), align) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-        AmountText(money, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = color, masked = masked)
+        AmountText(money, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = color, masked = masked)
         delta?.deltaRatio?.takeIf { !masked }?.let { ratio ->
             val pct = (ratio * 100.0).roundToInt()
             val isGood = if (invertDeltaColor) pct <= 0 else pct >= 0

@@ -80,7 +80,7 @@ internal fun TotalBudgetHeroCard(snapshot: BudgetMonthSnapshot, masked: Boolean,
                     Text(
                         "待扣 ${if (masked) "••••" else snapshot.pendingRecurringTotal.format()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
-                        color = if (snapshot.pendingRecurringTotal.isPositive) colors.warning else colors.inkTertiary,
+                        color = if (masked) colors.maskInk else if (snapshot.pendingRecurringTotal.isPositive) colors.warning else colors.inkTertiary,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -133,13 +133,13 @@ internal fun CategoryBudgetRow(
                     append(if (masked) "•••• / ••••" else "${line.spent.format()} / ${line.effectiveLimit.format()}")
                     if (line.hasRolloverDelta && !masked) append("（上月滚入 ${line.rolloverCarryIn.format(showSign = true)}）")
                 }
-                Text(sub, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = colors.inkSecondary)
+                Text(sub, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures), color = if (masked) colors.maskInk else colors.inkSecondary)
             }
             Text(
-                if (line.remaining.isNegative) "超 ${if (masked) "••" else line.remaining.absolute.format()}"
-                else "余 ${if (masked) "••" else line.remaining.format()}",
+                if (line.remaining.isNegative) "超 ${if (masked) "••••" else line.remaining.absolute.format()}"
+                else "余 ${if (masked) "••••" else line.remaining.format()}",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
-                color = paceColor(line.status, colors),
+                color = if (masked) colors.maskInk else paceColor(line.status, colors),
             )
         }
         BudgetPaceProgressBar(line.ratio, timeProgress, line.status, Modifier.padding(start = 50.dp), height = 8.dp, showTodayMarker = timeProgress in 0.01f..0.99f)

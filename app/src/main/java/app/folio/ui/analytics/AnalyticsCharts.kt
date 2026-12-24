@@ -34,6 +34,9 @@ import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
 import kotlin.math.*
 
+private val MASKED_BAR_HEIGHTS = listOf(0.52f, 0.60f, 0.46f, 0.56f, 0.50f, 0.62f, 0.48f)
+private val MASKED_LINE_OFFSETS = listOf(0.42f, 0.50f, 0.45f, 0.53f, 0.47f, 0.52f, 0.44f)
+
 @Composable
 internal fun InteractiveDonutAndRanking(
     title: String,
@@ -189,7 +192,7 @@ internal fun CashflowTrendCard(report: AnalyticsReport, masked: Boolean) {
                         LegendDot(colors.accent, "支出")
                         LegendDot(colors.income, "收入")
                     }
-                    GroupedBarChart(buckets, colors.accent, colors.income)
+                    GroupedBarChart(buckets, colors.accent, colors.income, masked)
                 }
                 else -> InteractiveLineChart(netPoints, colors.accent, masked)
             }
@@ -198,9 +201,11 @@ internal fun CashflowTrendCard(report: AnalyticsReport, masked: Boolean) {
 }
 
 @Composable
-private fun GroupedBarChart(buckets: List<TrendBucket>, expColor: Color, incColor: Color) {
+private fun GroupedBarChart(buckets: List<TrendBucket>, expColor: Color, incColor: Color, masked: Boolean = false) {
     val colors = LocalFolioColors.current
     val maxMinor = remember(buckets) { buckets.maxOfOrNull { maxOf(it.expense.minor, it.income.minor) }?.coerceAtLeast(1L) ?: 1L }
+    val expDrawColor = if (masked) expColor.copy(alpha = 0.45f) else expColor
+    val incDrawColor = if (masked) incColor.copy(alpha = 0.45f) else incColor
     Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
         Canvas(Modifier.fillMaxWidth().height(148.dp)) {
             if (buckets.isEmpty()) return@Canvas
@@ -214,10 +219,18 @@ private fun GroupedBarChart(buckets: List<TrendBucket>, expColor: Color, incColo
             val baseY = padTop + usableH
             buckets.forEachIndexed { idx, b ->
                 val cx = idx * groupW + groupW / 2f
-                val expH = ((b.expense.minor.coerceAtLeast(0L).toFloat() / maxMinor.toFloat()) * usableH).coerceIn(0f, usableH)
-                val incH = ((b.income.minor.coerceAtLeast(0L).toFloat() / maxMinor.toFloat()) * usableH).coerceIn(0f, usableH)
-                if (expH > 0f) drawRoundRect(expColor, Offset(cx - barW - gap / 2f, baseY - expH), Size(barW, expH), radius)
-                if (incH > 0f) drawRoundRect(incColor, Offset(cx + gap / 2f, baseY - incH), Size(barW, incH), radius)
+                val expH = if (masked) {
+                    usableH * MASKED_BAR_HEIGHTS[idx % MASKED_BAR_HEIGHTS.size]
+                } else {
+                    ((b.expense.minor.coerceAtLeast(0L).toFloat() / maxMinor.toFloat()) * usableH).coerceIn(0f, usableH)
+                }
+                val incH = if (masked) {
+                    usableH * MASKED_BAR_HEIGHTS[(idx + 3) % MASKED_BAR_HEIGHTS.size] * 0.72f
+                } else {
+                    ((b.income.minor.coerceAtLeast(0L).toFloat() / maxMinor.toFloat()) * usableH).coerceIn(0f, usableH)
+                }
+                if (expH > 0f) drawRoundRect(expDrawColor, Offset(cx - barW - gap / 2f, baseY - expH), Size(barW, expH), radius)
+                if (incH > 0f) drawRoundRect(incDrawColor, Offset(cx + gap / 2f, baseY - incH), Size(barW, incH), radius)
             }
         }
         val step = (buckets.size / 6).coerceAtLeast(1)
@@ -247,8 +260,8 @@ internal fun NetWorthTrendCard(series: List<NetWorthPoint>, monthsBack: Int, mas
                     if (latest != null) {
                         TrendDeltaPill(
                             text = "近${monthsBack}月 ${if (masked) "••••" else "${if (diff.isPositive) "+" else ""}${diff.format()}"}",
-                            positive = !diff.isNegative,
-                            neutral = diff.isZero,
+                            positive = !masked && !diff.isNegative,
+                            neutral = masked || diff.isZero,
                         )
                     }
                 }
@@ -286,9 +299,13 @@ private fun InteractiveLineChart(points: List<Pair<String, Money>>, lineColor: C
     val clampedIdx = selectedIdx.coerceIn(0, (points.size - 1).coerceAtLeast(0))
     val activePoint = points.getOrNull(clampedIdx)
     val values = remember(points) { points.map { it.second.minor.toFloat() } }
-    val minVal = remember(values) { values.minOrNull() ?: 0f }
-    val maxVal = remember(values) { values.maxOrNull() ?: 0f }
-    val span = (maxVal - minVal).coerceAtLeast(1f)
+    val plotValues = remember(values, masked) {
+        if (masked) List(values.size) { idx -> MASKED_LINE_OFFSETS[idx % MASKED_LINE_OFFSETS.size] } else values
+    }
+    val minVal = remember(plotValues) { plotValues.minOrNull() ?: 0f }
+    val maxVal = remember(plotValues) { plotValues.maxOrNull() ?: 0f }
+    val span = if (masked) 0.16f else (maxVal - minVal).coerceAtLeast(1f)
+    val curveColor = if (masked) colors.inkTertiary else lineColor
 
     Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
         activePoint?.let {
@@ -317,12 +334,12 @@ private fun InteractiveLineChart(points: List<Pair<String, Money>>, lineColor: C
             val usableW = size.width - padX * 2f
             val usableH = size.height - padY * 2f
             val stepX = usableW / (points.size - 1)
-            val coords = values.mapIndexed { idx, v -> Offset(padX + idx * stepX, padY + usableH * (1f - ((v - minVal) / span).coerceIn(0f, 1f))) }
-            drawSmoothAreaLine(coords, padY + usableH, lineColor, listOf(lineColor.copy(alpha = 0.22f), Color.Transparent), 2.5.dp.toPx())
+            val coords = plotValues.mapIndexed { idx, v -> Offset(padX + idx * stepX, padY + usableH * (1f - ((v - minVal) / span).coerceIn(0f, 1f))) }
+            drawSmoothAreaLine(coords, padY + usableH, curveColor, listOf(curveColor.copy(alpha = if (masked) 0.08f else 0.22f), Color.Transparent), 2.5.dp.toPx())
             val sel = coords[clampedIdx]
-            drawLine(lineColor.copy(alpha = 0.28f), Offset(sel.x, padY), Offset(sel.x, padY + usableH), 1.dp.toPx())
+            drawLine(curveColor.copy(alpha = 0.28f), Offset(sel.x, padY), Offset(sel.x, padY + usableH), 1.dp.toPx())
             drawCircle(colors.surface, 6.dp.toPx(), sel)
-            drawCircle(lineColor, 4.dp.toPx(), sel)
+            drawCircle(curveColor, 4.dp.toPx(), sel)
         }
         val step = (points.size / 6).coerceAtLeast(1)
         Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.sm), Arrangement.SpaceBetween) {
@@ -331,7 +348,7 @@ private fun InteractiveLineChart(points: List<Pair<String, Money>>, lineColor: C
                     Text(
                         label,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = if (idx == clampedIdx) FontWeight.SemiBold else FontWeight.Normal, fontFeatureSettings = FolioTabularFeatures),
-                        color = if (idx == clampedIdx) lineColor else colors.inkTertiary,
+                        color = if (idx == clampedIdx) curveColor else colors.inkTertiary,
                     )
                 }
             }

@@ -191,7 +191,7 @@ private fun RebalanceCandidateRow(
         Text(
             if (masked) "可调 ••••" else "可调 ${candidate.availableSurplus.format()}",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = FolioTabularFeatures),
-            color = colors.income,
+            color = if (masked) colors.maskInk else colors.income,
         )
     }
 }
