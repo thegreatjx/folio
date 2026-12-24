@@ -7,8 +7,8 @@ object AiPromptTemplate {
         val actionsText = context.supportedActions.joinToString("\n") {
             "- ${it.name}: ${it.label}（${it.description}）"
         }
-        val expCats = context.expenseCategories.joinToString(", ") { "${it.id}:${it.name}" }.ifEmpty { "无" }
-        val incCats = context.incomeCategories.joinToString(", ") { "${it.id}:${it.name}" }.ifEmpty { "无" }
+        val expCats = formatCategoryTree(context.expenseCategories)
+        val incCats = formatCategoryTree(context.incomeCategories)
         val accs = context.accounts.joinToString(", ") {
             val tag = if (it.isLiability) "(信用)" else ""
             "${it.id}:${it.name}$tag"
@@ -32,6 +32,7 @@ object AiPromptTemplate {
 5. 口语容错与真实 ID：忽略「帮我记一下、那个、嗯、大概、花了」等语气词；ID 字段只允许使用 <context> 里真实存在的 ID，严禁编造；未指明账户时填 defaultAccount。
 6. 不支持类型与外币：复杂个人借贷（借给/借入/还人情债）、多期分期计划、股票/基金买卖严禁伪造分期表或字段，跳过或降级并在 warning 说明；遇到外币（美元/港币/日元/欧元等）严禁直接按面值当人民币入账，必须在 warning 醒目标注需手动按汇率换算。
 7. 文案与脱敏：note ≤ 12 字（写事由或优惠），warning ≤ 30 字（直说重点）；note 和 warning 中严禁出现任何 categoryId / accountId 内部 ID、卡号、密码或手机号；无异常时 warning 为 null。
+8. 分类粒度：语义明确时优先选二级子类 ID（如咖啡茶饮、外卖、游戏、水电燃气）；输入笼统无法判断细分（如「吃饭 30」「买东西 50」）时填所属一级大类 ID，绝不瞎猜子类；无法归类填「其他」。
 </rules>
 
 <schema>
@@ -62,6 +63,29 @@ defaultAccount: $defaultAcc
 
     fun wrapUserInput(rawInput: String): String =
         "<user_input>${rawInput.trim().replace("</user_input>", "")}</user_input>"
+
+    private fun formatCategoryTree(categories: List<AiCategoryOption>): String {
+        if (categories.isEmpty()) return "无"
+        val ids = categories.mapTo(HashSet()) { it.id }
+        val childrenByParent = HashMap<String, MutableList<AiCategoryOption>>()
+        val roots = ArrayList<AiCategoryOption>()
+        for (cat in categories) {
+            val pid = cat.parentId
+            if (pid != null && pid in ids) {
+                childrenByParent.getOrPut(pid) { ArrayList() }.add(cat)
+            } else {
+                roots.add(cat)
+            }
+        }
+        return roots.joinToString("; ") { root ->
+            val children = childrenByParent[root.id]
+            if (children.isNullOrEmpty()) {
+                "${root.id}:${root.name}"
+            } else {
+                "${root.id}:${root.name}(子:${children.joinToString(",") { "${it.id}:${it.name}" }})"
+            }
+        }
+    }
 
     private fun chineseWeekday(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
         DayOfWeek.MONDAY -> "星期一"

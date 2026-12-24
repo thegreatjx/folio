@@ -4,8 +4,10 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -222,8 +224,8 @@ fun TransactionEditorSheet(
             val draft = catalog.buildEditorDraft(kind, validAmount, ts, primaryAccountId, toAcc, catId, selectedExpenseCatId, selectedIncomeCatId, targetAccountId, note, entryDiscount, fee, aaPeopleCount)
             confirmHaptic()
             val label = when (currentTab) {
-                EditorTab.EXPENSE -> if (isReimbursePending) "待报销" else catalog.expenseCategories.firstOrNull { it.id == selectedExpenseCatId }?.name ?: "支出"
-                EditorTab.INCOME -> catalog.incomeCategories.firstOrNull { it.id == selectedIncomeCatId }?.name ?: "收入"
+                EditorTab.EXPENSE -> if (isReimbursePending) "待报销" else catalog.accountMap[selectedExpenseCatId]?.name ?: "支出"
+                EditorTab.INCOME -> catalog.accountMap[selectedIncomeCatId]?.name ?: "收入"
                 EditorTab.TRANSFER -> "转账"
                 EditorTab.SPECIAL -> specialAction.label
             }
@@ -258,6 +260,7 @@ fun TransactionEditorSheet(
                 onSwitchToAa = { entry -> selectedTabIndex = EditorTab.SPECIAL.ordinal; specialAction = SpecialAction.AA; entry.amount?.let { exprState.value = it.formatPlainInput() }; note = entry.note; composerMode = ComposerMode.KEYPAD },
                 onSwitchToKeypad = { composerMode = ComposerMode.KEYPAD; onComposerModeChange(ComposerMode.KEYPAD) },
                 onSubmitSmart = { closeAfter -> if (isTakeoverMode) triggerAiParse() else submitLocalSmart(closeAfter) },
+                subcategoriesByParent = catalog.subcategoriesByParent,
             )
         } else {
             val amountColor = when (currentTab) { EditorTab.INCOME -> colors.income; EditorTab.TRANSFER -> colors.transfer; else -> colors.inkPrimary }
@@ -266,8 +269,8 @@ fun TransactionEditorSheet(
             EditorAmountHero(expr, evaluated, remember(expr) { expr.drop(1).any { it in "+-×÷" } }, amountColor)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (currentTab) {
-                    EditorTab.EXPENSE -> EditorCategoryGrid(catalog.expenseCategories, selectedExpenseCatId) { selectedExpenseCatId = it }
-                    EditorTab.INCOME -> EditorCategoryGrid(catalog.incomeCategories, selectedIncomeCatId) { selectedIncomeCatId = it }
+                    EditorTab.EXPENSE -> EditorCategoryGrid(catalog.expenseCategories, selectedExpenseCatId, catalog.accountMap) { selectedExpenseCatId = it }
+                    EditorTab.INCOME -> EditorCategoryGrid(catalog.incomeCategories, selectedIncomeCatId, catalog.accountMap) { selectedIncomeCatId = it }
                     EditorTab.TRANSFER -> EditorTransferPanel(catalog.fundingAccounts, primaryAccountId, targetAccountId, extraFeeInput, { primaryAccountId = it }, { targetAccountId = it }, { val t = primaryAccountId; primaryAccountId = targetAccountId; targetAccountId = t }, { extraFeeInput = it })
                     EditorTab.SPECIAL -> EditorSpecialPanel(
                         specialAction, catalog.fundingAccounts, catalog.assetAccounts, catalog.liabilityAccounts, primaryAccountId, targetAccountId, { exprState.value }, aaPeopleCount,
@@ -280,6 +283,32 @@ fun TransactionEditorSheet(
                         },
                         onPrimaryChange = { primaryAccountId = it }, onTargetChange = { targetAccountId = it },
                         onFillRepayment = { exprState.value = it.formatPlainInput() }, onAaPeopleChange = { aaPeopleCount = it },
+                    )
+                }
+            }
+            val activeCatId = if (currentTab == EditorTab.EXPENSE) selectedExpenseCatId else selectedIncomeCatId
+            val stripParent = remember(catalog, activeCatId, currentTab) {
+                if (currentTab != EditorTab.EXPENSE && currentTab != EditorTab.INCOME) null
+                else {
+                    val sel = catalog.accountMap[activeCatId]
+                    val expectedType = if (currentTab == EditorTab.EXPENSE) AccountType.EXPENSE else AccountType.INCOME
+                    catalog.accountMap[sel?.parentId ?: activeCatId]?.takeIf { it.parentId == null && it.type == expectedType }
+                }
+            }
+            val stripSubs = stripParent?.let { catalog.subcategoriesByParent[it.id] }.orEmpty()
+            AnimatedVisibility(
+                visible = stripParent != null && stripSubs.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                if (stripParent != null) {
+                    EditorSubcategoryStrip(
+                        parent = stripParent,
+                        subcategories = stripSubs,
+                        selectedCatId = activeCatId,
+                        onSelect = { id ->
+                            if (currentTab == EditorTab.EXPENSE) selectedExpenseCatId = id else selectedIncomeCatId = id
+                        },
                     )
                 }
             }

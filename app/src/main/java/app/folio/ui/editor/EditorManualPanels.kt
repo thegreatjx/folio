@@ -1,13 +1,14 @@
 package app.folio.ui.editor
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -15,7 +16,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,7 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.AccountSubType
 import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.DraftTransaction
@@ -34,6 +36,7 @@ import app.folio.core.ledger.ParserAccountHint
 import app.folio.core.ledger.ParserCategoryHint
 import app.folio.data.db.SeedData
 import app.folio.data.repo.AccountModel
+import app.folio.ui.components.CategoryBadge
 import app.folio.ui.components.FilterPill
 import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.LabeledFieldRow
@@ -60,6 +63,7 @@ internal class EditorCatalog(
     val liabilityAccounts: List<AccountModel>,
     val expenseCategories: List<AccountModel>,
     val incomeCategories: List<AccountModel>,
+    val subcategoriesByParent: Map<String, List<AccountModel>>,
     val accountMap: Map<String, AccountModel>,
     val reimburseAccId: String?,
     val lendAccId: String?,
@@ -76,16 +80,30 @@ internal fun buildEditorCatalog(accounts: List<AccountModel>): EditorCatalog {
     }
     val assets = accounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE }
     val liabilities = accounts.filter { it.type == AccountType.LIABILITY && it.subType != AccountSubType.PAYABLE }
-    val expCats = accounts.filter { it.type == AccountType.EXPENSE }
-    val incCats = accounts.filter { it.type == AccountType.INCOME }
+    val expCatsAll = accounts.filter { it.type == AccountType.EXPENSE }
+    val incCatsAll = accounts.filter { it.type == AccountType.INCOME }
+    val expCats = expCatsAll.filter { it.parentId == null }.sortedBy { it.sortOrder }
+    val incCats = incCatsAll.filter { it.parentId == null }.sortedBy { it.sortOrder }
+    val subCats = (expCatsAll + incCatsAll).filter { it.parentId != null }.sortedBy { it.sortOrder }
+    val expSubs = subCats.filter { it.type == AccountType.EXPENSE }
+    val incSubs = subCats.filter { it.type == AccountType.INCOME }
     return EditorCatalog(
-        funding, assets, liabilities, expCats, incCats, accounts.associateBy { it.id },
-        (accounts.firstOrNull { it.id == SeedData.ACC_REIMBURSE } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
-        (accounts.firstOrNull { it.id == SeedData.ACC_LEND } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
-        (accounts.firstOrNull { it.id == SeedData.ACC_BORROW } ?: accounts.firstOrNull { it.subType == AccountSubType.PAYABLE })?.id,
-        (accounts.firstOrNull { it.id == SeedData.CAT_EXP_FEE } ?: expCats.lastOrNull())?.id,
-        funding.map { ParserAccountHint(it.id, it.name, it.bankName, it.cardLast4, it.type == AccountType.LIABILITY) },
-        expCats.map { ParserCategoryHint(it.id, it.name, false) } + incCats.map { ParserCategoryHint(it.id, it.name, true) },
+        fundingAccounts = funding,
+        assetAccounts = assets,
+        liabilityAccounts = liabilities,
+        expenseCategories = expCats,
+        incomeCategories = incCats,
+        subcategoriesByParent = subCats.groupBy { it.parentId.orEmpty() },
+        accountMap = accounts.associateBy { it.id },
+        reimburseAccId = (accounts.firstOrNull { it.id == SeedData.ACC_REIMBURSE } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
+        lendAccId = (accounts.firstOrNull { it.id == SeedData.ACC_LEND } ?: accounts.firstOrNull { it.subType == AccountSubType.RECEIVABLE })?.id,
+        borrowAccId = (accounts.firstOrNull { it.id == SeedData.ACC_BORROW } ?: accounts.firstOrNull { it.subType == AccountSubType.PAYABLE })?.id,
+        feeCatId = (accounts.firstOrNull { it.id == SeedData.CAT_EXP_FEE } ?: expCats.lastOrNull())?.id,
+        parserAccountHints = funding.map { ParserAccountHint(it.id, it.name, it.bankName, it.cardLast4, it.type == AccountType.LIABILITY) },
+        parserCategoryHints = expCats.map { ParserCategoryHint(it.id, it.name, false) } +
+            incCats.map { ParserCategoryHint(it.id, it.name, true) } +
+            expSubs.map { ParserCategoryHint(it.id, it.name, false) } +
+            incSubs.map { ParserCategoryHint(it.id, it.name, true) },
     )
 }
 
@@ -93,6 +111,7 @@ internal fun buildEditorCatalog(accounts: List<AccountModel>): EditorCatalog {
 internal fun EditorCategoryGrid(
     categories: List<AccountModel>,
     selectedCatId: String,
+    accountMap: Map<String, AccountModel> = emptyMap(),
     onSelect: (String) -> Unit,
 ) {
     val colors = LocalFolioColors.current
@@ -103,8 +122,7 @@ internal fun EditorCategoryGrid(
         verticalArrangement = Arrangement.spacedBy(FolioSpacing.md),
     ) {
         items(categories, key = { it.id }) { cat ->
-            val isSel = cat.id == selectedCatId
-            val bgColor by animateColorAsState(if (isSel) colors.categoryColor(cat.iconKey) else colors.surfaceSubtle, label = "category_tile_bg")
+            val isSel = cat.id == selectedCatId || accountMap[selectedCatId]?.parentId == cat.id
             Column(
                 modifier = Modifier
                     .clip(RoundedCornerShape(FolioRadii.control))
@@ -113,12 +131,7 @@ internal fun EditorCategoryGrid(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(
-                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(FolioRadii.cardInner)).background(bgColor),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(FolioIcons.forKey(cat.iconKey), null, Modifier.size(22.dp), tint = if (isSel) Color.White else colors.inkSecondary)
-                }
+                CategoryBadge(iconKey = cat.iconKey, selected = isSel, size = 44.dp, iconSize = 22.dp)
                 Text(
                     text = cat.name,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal),
@@ -126,6 +139,63 @@ internal fun EditorCategoryGrid(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun EditorSubcategoryStrip(
+    parent: AccountModel,
+    subcategories: List<AccountModel>,
+    selectedCatId: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = FolioSpacing.md,
+) {
+    val colors = LocalFolioColors.current
+    val parentColor = colors.categoryColor(parent.iconKey)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = horizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EditorSubChip("全部${parent.name}", parent.iconKey, selectedCatId == parent.id, parentColor) { onSelect(parent.id) }
+        subcategories.forEach { sub ->
+            EditorSubChip(sub.name, sub.iconKey, selectedCatId == sub.id, parentColor) { onSelect(sub.id) }
+        }
+    }
+}
+
+@Composable
+private fun EditorSubChip(
+    label: String,
+    iconKey: String,
+    selected: Boolean,
+    parentColor: Color,
+    onClick: () -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(CircleShape)
+            .background(if (selected) parentColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else colors.surfaceSubtle)
+            .border(1.dp, if (selected) parentColor.copy(alpha = 0.6f) else colors.hairline, CircleShape)
+            .pressScaleClickable(pressedScale = 0.95f, haptic = FolioHaptic.TICK, onClick = onClick)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(FolioIcons.forKey(iconKey), null, Modifier.size(14.dp), tint = if (selected) parentColor else parentColor.copy(alpha = 0.85f))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            color = if (selected) parentColor else colors.inkSecondary,
+            maxLines = 1,
+        )
     }
 }
 

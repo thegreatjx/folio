@@ -68,6 +68,7 @@ class AiQuickEntryRepository(
         accounts: List<AccountModel>,
         defaultAccountId: String,
         today: LocalDate = LocalDate.now(),
+        ledgerId: String = SeedData.DEFAULT_LEDGER_ID,
     ): List<DraftTransaction> {
         val fundingAccounts = accounts.filter {
             (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
@@ -75,8 +76,12 @@ class AiQuickEntryRepository(
         }
         val expCats = accounts.filter { it.type == AccountType.EXPENSE }
         val incCats = accounts.filter { it.type == AccountType.INCOME }
-        val fallbackExpCatId = expCats.firstOrNull { it.name.contains("其他") }?.id ?: expCats.firstOrNull()?.id
-        val fallbackIncCatId = incCats.firstOrNull { it.name.contains("其他") }?.id ?: incCats.firstOrNull()?.id
+        val fallbackExpCatId = expCats.firstOrNull { it.parentId == null && it.name.contains("其他") }?.id
+            ?: expCats.firstOrNull { it.parentId == null }?.id
+            ?: expCats.firstOrNull()?.id
+        val fallbackIncCatId = incCats.firstOrNull { it.parentId == null && it.name.contains("其他") }?.id
+            ?: incCats.firstOrNull { it.parentId == null }?.id
+            ?: incCats.firstOrNull()?.id
         val fallbackAccId = fundingAccounts.firstOrNull { it.id == defaultAccountId }?.id
             ?: fundingAccounts.firstOrNull()?.id
             ?: defaultAccountId
@@ -96,27 +101,27 @@ class AiQuickEntryRepository(
             val note = item.note.trim().ifBlank { item.categoryName ?: item.action.label }
             when (item.action) {
                 AiActionType.EXPENSE -> LedgerEngine.expense(
-                    SeedData.DEFAULT_LEDGER_ID, ts, accId,
+                    ledgerId, ts, accId,
                     item.categoryId?.takeIf { id -> expCats.any { it.id == id } } ?: fallbackExpCatId ?: return@mapNotNull null,
                     item.amount, note = note,
                 )
                 AiActionType.INCOME -> LedgerEngine.income(
-                    SeedData.DEFAULT_LEDGER_ID, ts, accId,
+                    ledgerId, ts, accId,
                     item.categoryId?.takeIf { id -> incCats.any { it.id == id } } ?: fallbackIncCatId ?: return@mapNotNull null,
                     item.amount, note = note,
                 )
                 AiActionType.TRANSFER -> {
                     val toId = item.toAccountId?.takeIf { id -> id != accId && fundingAccounts.any { it.id == id } }
                         ?: fundingAccounts.firstOrNull { it.id != accId }?.id ?: return@mapNotNull null
-                    LedgerEngine.transfer(SeedData.DEFAULT_LEDGER_ID, ts, accId, toId, item.amount, fee = Money.ZERO, feeExpenseAccountId = feeCatId, note = note)
+                    LedgerEngine.transfer(ledgerId, ts, accId, toId, item.amount, fee = Money.ZERO, feeExpenseAccountId = feeCatId, note = note)
                 }
                 AiActionType.REFUND -> LedgerEngine.refund(
-                    SeedData.DEFAULT_LEDGER_ID, ts, accId,
+                    ledgerId, ts, accId,
                     item.categoryId?.takeIf { id -> expCats.any { it.id == id } } ?: fallbackExpCatId ?: return@mapNotNull null,
                     item.amount, linkedTxId = item.linkedTxId, note = note,
                 )
                 AiActionType.REIMBURSEMENT -> LedgerEngine.reimburseAdvance(
-                    SeedData.DEFAULT_LEDGER_ID, ts, accId, reimburseAccId ?: return@mapNotNull null, item.amount, note = note,
+                    ledgerId, ts, accId, reimburseAccId ?: return@mapNotNull null, item.amount, note = note,
                 )
             }
         }
@@ -140,7 +145,7 @@ class AiQuickEntryRepository(
             val tx = txById[id] ?: return@mapNotNull null
             SummaryExpenseItem(
                 date = tx.localDate,
-                categoryName = tx.primaryCategoryName ?: "未分类",
+                categoryName = tx.categoryFullPath ?: tx.primaryCategoryName ?: "未分类",
                 note = tx.note?.takeIf { it.isNotBlank() } ?: tx.title,
                 amount = amt,
             )
@@ -191,7 +196,14 @@ class AiQuickEntryRepository(
                 val txMinor = tx.displayAmount.absolute.minor
                 if (txMinor <= 0L) return@mapNotNull null
                 var score = 0
-                if (item.categoryId != null && tx.primaryCategoryId == item.categoryId) score += 3
+                val itemCatId = item.categoryId
+                if (itemCatId != null) {
+                    val txRootId = tx.parentCategoryId ?: tx.primaryCategoryId
+                    when {
+                        tx.primaryCategoryId == itemCatId -> score += 3
+                        txRootId == itemCatId || tx.parentCategoryId == itemCatId -> score += 2
+                    }
+                }
                 val haystack = "${tx.title} ${tx.note.orEmpty()}".lowercase()
                 if (kw.isNotEmpty() && haystack.contains(kw)) score += 6
                 if (noteLower.isNotEmpty() && noteLower.length >= 2 && haystack.contains(noteLower.take(2))) score += 2
@@ -223,9 +235,11 @@ class AiQuickEntryRepository(
         today: LocalDate,
     ): AiLedgerContext {
         val expCats = accounts.filter { it.type == AccountType.EXPENSE }
-            .map { AiCategoryOption(it.id, it.name, isIncome = false) }
+            .sortedWith(compareBy<AccountModel> { it.parentId != null }.thenBy { it.sortOrder })
+            .map { AiCategoryOption(it.id, it.name, isIncome = false, parentId = it.parentId) }
         val incCats = accounts.filter { it.type == AccountType.INCOME }
-            .map { AiCategoryOption(it.id, it.name, isIncome = true) }
+            .sortedWith(compareBy<AccountModel> { it.parentId != null }.thenBy { it.sortOrder })
+            .map { AiCategoryOption(it.id, it.name, isIncome = true, parentId = it.parentId) }
         val funding = accounts.filter {
             (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&
                 it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE

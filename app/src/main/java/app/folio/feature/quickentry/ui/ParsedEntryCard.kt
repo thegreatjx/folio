@@ -38,7 +38,9 @@ fun ParsedEntryCard(
     onSwitchToAa: () -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    val catIcon = if (entry.kind == ParsedEntryKind.REFUND) "arrow_u_up_left" else (accountMap[entry.categoryId]?.iconKey ?: "dots_three")
+    val catAccount = accountMap[entry.categoryId]
+    val catIcon = if (entry.kind == ParsedEntryKind.REFUND) "arrow_u_up_left" else (catAccount?.iconKey ?: "dots_three")
+    val parentIconKey = catAccount?.parentId?.let { accountMap[it]?.iconKey }
     val accName = accountMap[entry.accountId]?.displayName ?: "默认账户"
     val kindBadge = when (entry.kind) {
         ParsedEntryKind.EXPENSE -> "支出"
@@ -65,6 +67,7 @@ fun ParsedEntryCard(
                     size = if (isSingle) 40.dp else 36.dp,
                     iconSize = if (isSingle) 19.dp else 17.dp,
                     tintOverride = if (entry.kind == ParsedEntryKind.REFUND) colors.income else null,
+                    tintKey = parentIconKey ?: catIcon,
                 )
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

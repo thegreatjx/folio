@@ -64,6 +64,7 @@ object TransactionFilterEngine {
         filter: LedgerFilterState,
         selectedMonth: YearMonth,
         today: LocalDate = LocalDate.now(),
+        categoryParentMap: Map<String, String> = emptyMap(),
     ): List<T> {
         val range = resolveTimeRange(filter, selectedMonth, today)
         val q = filter.query.trim()
@@ -77,7 +78,7 @@ object TransactionFilterEngine {
             val tx = allTxs[i]
             if (range != null && tx.epochDay !in range.startEpochDay..range.endEpochDay) continue
             if (!matchesFlow(tx, filter.flowFilter)) continue
-            if (cats.isNotEmpty() && tx.postings.none { it.accountId in cats }) continue
+            if (cats.isNotEmpty() && tx.postings.none { it.accountId in cats || categoryParentMap[it.accountId] in cats }) continue
             if (accId != null && tx.postings.none { it.accountId == accId }) continue
             if (tags.isNotEmpty() && tx.tagIds.none { it in tags }) continue
             if (hasQuery && !matchesQuery(tx, q)) continue

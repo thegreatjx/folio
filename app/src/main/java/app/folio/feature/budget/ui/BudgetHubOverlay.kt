@@ -84,7 +84,7 @@ fun BudgetHubOverlay(
     var showRecurringEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<RecurringRuleSpec?>(null) }
 
-    val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE } }
+    val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE && it.parentId == null } }
     val fundingAccounts = remember(accounts) {
         accounts.filter {
             (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) &&

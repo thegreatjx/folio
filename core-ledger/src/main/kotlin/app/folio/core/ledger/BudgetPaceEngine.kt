@@ -22,6 +22,14 @@ interface BudgetTxView : LedgerTxView {
     val excludeFromBudget: Boolean
 }
 
+data class SubcategorySpentItem(
+    val accountId: String,
+    val name: String,
+    val iconKey: String,
+    val spent: Money,
+    val ratioOfParent: Float,
+)
+
 data class BudgetLineProgress(
     val accountId: String?,
     val name: String,
@@ -36,6 +44,7 @@ data class BudgetLineProgress(
     val status: BudgetPaceStatus,
     val rolloverEnabled: Boolean,
     val paceDeltaPercent: Int,
+    val topSubcategorySpends: List<SubcategorySpentItem> = emptyList(),
 ) {
     val hasRolloverDelta: Boolean get() = !rolloverCarryIn.isZero
 }
@@ -107,9 +116,26 @@ object BudgetPaceEngine {
             }
         }
 
+        val childrenByParent = HashMap<String, MutableList<String>>()
+        accounts.values.forEach { acc ->
+            val pid = acc.parentId
+            if (pid != null) childrenByParent.getOrPut(pid) { ArrayList() }.add(acc.id)
+        }
+
         val spentFn: (YearMonth, String?) -> Long = { ym, accId ->
-            if (accId == null) monthlyTotalExp[ym] ?: 0L
-            else monthlyCatExp[ym]?.get(accId) ?: 0L
+            if (accId == null) {
+                monthlyTotalExp[ym] ?: 0L
+            } else {
+                val catMap = monthlyCatExp[ym]
+                var sum = catMap?.get(accId) ?: 0L
+                val children = childrenByParent[accId]
+                if (catMap != null && children != null) {
+                    for (k in children.indices) {
+                        sum += catMap[children[k]] ?: 0L
+                    }
+                }
+                sum
+            }
         }
 
         val totalRule = resolveEffectiveRule(rulesByAcc[null].orEmpty(), yearMonth)
@@ -128,11 +154,12 @@ object BudgetPaceEngine {
         }
 
         val catIds = rulesByAcc.keys.filterNotNull()
+        val targetCatMap = monthlyCatExp[yearMonth]
         val categoryLines = catIds.mapNotNull { catId ->
             val accRules = rulesByAcc[catId].orEmpty()
             val rule = resolveEffectiveRule(accRules, yearMonth) ?: return@mapNotNull null
             val acc = accounts[catId]
-            buildLineProgress(
+            val line = buildLineProgress(
                 accountId = catId,
                 name = acc?.name ?: "已归档分类",
                 iconKey = acc?.iconKey ?: "dots_three",
@@ -143,6 +170,23 @@ object BudgetPaceEngine {
                 timeProgress = timeProgress,
                 spentFn = spentFn,
             )
+            val childIds = childrenByParent[catId]
+            val topSubs = if (targetCatMap != null && !childIds.isNullOrEmpty() && line.spent.isPositive) {
+                val parentMinor = line.spent.minor.toDouble()
+                childIds.mapNotNull { cid ->
+                    val cm = targetCatMap[cid] ?: 0L
+                    if (cm <= 0L) return@mapNotNull null
+                    val cAcc = accounts[cid] ?: return@mapNotNull null
+                    SubcategorySpentItem(
+                        accountId = cid,
+                        name = cAcc.name,
+                        iconKey = cAcc.iconKey,
+                        spent = Money(cm),
+                        ratioOfParent = (cm.toDouble() / parentMinor).toFloat().coerceIn(0f, 1f),
+                    )
+                }.sortedByDescending { it.spent.minor }.take(3)
+            } else emptyList()
+            if (topSubs.isEmpty()) line else line.copy(topSubcategorySpends = topSubs)
         }.sortedWith(compareByDescending<BudgetLineProgress> { it.ratio }.thenByDescending { it.spent.minor })
 
         val disposable = totalProgress?.let { it.effectiveLimit - it.spent - pendingRecurringTotal }

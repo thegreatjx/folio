@@ -44,7 +44,17 @@ class FolioRepository(
             dao.upsertAccounts(SeedData.defaultAccounts())
             SeedData.DEFAULT_LEDGER_ID
         } else {
-            dao.getPrimaryLedger()?.id ?: SeedData.DEFAULT_LEDGER_ID
+            val primaryId = dao.getPrimaryLedger()?.id ?: SeedData.DEFAULT_LEDGER_ID
+            for (activeId in dao.getActiveLedgerIds()) {
+                val existingIds = dao.getActiveAccountIds(activeId).toHashSet()
+                val missingSubs = SeedData.defaultSubcategoryAccounts(activeId).filter { sub ->
+                    sub.id !in existingIds && (sub.parentId == null || sub.parentId in existingIds)
+                }
+                if (missingSubs.isNotEmpty()) {
+                    dao.insertAccountsIgnore(missingSubs)
+                }
+            }
+            primaryId
         }
         ensureDefaultTagsSeeded()
         return ledgerId

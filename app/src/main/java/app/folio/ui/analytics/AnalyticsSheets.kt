@@ -1,23 +1,63 @@
 package app.folio.ui.analytics
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.CategorySlice
+import app.folio.core.ledger.Money
 import app.folio.data.repo.TransactionItem
 import app.folio.ui.components.*
 import app.folio.ui.home.TransactionRow
+import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
 import java.time.LocalDate
+import kotlin.math.roundToInt
+
+private const val DIRECT_CATEGORY_BUCKET = "__direct__"
+
+private data class SubcategoryBreakdownItem(
+    val key: String,
+    val label: String,
+    val iconKey: String,
+    val amountMinor: Long,
+)
+
+private fun subBucketKeyOf(tx: TransactionItem, parentCategoryId: String): String =
+    if (tx.parentCategoryId == parentCategoryId && !tx.primaryCategoryId.isNullOrBlank()) tx.primaryCategoryId else DIRECT_CATEGORY_BUCKET
+
+private fun subShadeColor(base: Color, index: Int, isDark: Boolean): Color {
+    val steps = if (isDark) {
+        listOf(0.0f, 0.32f, 0.12f, 0.48f, 0.22f, 0.60f, 0.38f, 0.68f)
+    } else {
+        listOf(0.0f, 0.38f, 0.16f, 0.56f, 0.28f, 0.68f, 0.46f, 0.78f)
+    }
+    val target = if (isDark) Color(0xFF101D32) else Color.White
+    val t = steps[index.coerceIn(0, steps.lastIndex)]
+    return Color(
+        red = base.red + (target.red - base.red) * t,
+        green = base.green + (target.green - base.green) * t,
+        blue = base.blue + (target.blue - base.blue) * t,
+        alpha = 1f,
+    )
+}
 
 @Composable
 internal fun CategoryDrilldownSheet(
@@ -28,10 +68,31 @@ internal fun CategoryDrilldownSheet(
     onClickTx: (TransactionItem) -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    FolioBottomSheet(onDismiss) {
+    var selectedSubKey by remember(slice.categoryId) { mutableStateOf<String?>(null) }
+    val hasSubTransactions = !slice.isMergedOther && transactions.any { it.parentCategoryId == slice.categoryId }
+    val subItems = remember(slice.categoryId, slice.categoryName, slice.iconKey, transactions) {
+        transactions.groupBy { subBucketKeyOf(it, slice.categoryId) }.map { (key, txs) ->
+            val isDirect = key == DIRECT_CATEGORY_BUCKET
+            SubcategoryBreakdownItem(
+                key = key,
+                label = if (isDirect) "${slice.categoryName}（未细分）" else (txs.first().primaryCategoryName ?: slice.categoryName),
+                iconKey = if (isDirect) slice.iconKey else txs.first().iconKey,
+                amountMinor = txs.sumOf { it.displayAmount.absolute.minor },
+            )
+        }.sortedByDescending { it.amountMinor }
+    }
+    val totalSubMinor = subItems.sumOf { it.amountMinor }.coerceAtLeast(1L)
+    val baseColor = colors.categoryColor(slice.iconKey)
+    val segmentColors = subItems.indices.map { subShadeColor(baseColor, it, colors.isDark) }
+    val filteredTransactions = remember(transactions, selectedSubKey, slice.categoryId) {
+        val key = selectedSubKey ?: return@remember transactions
+        transactions.filter { subBucketKeyOf(it, slice.categoryId) == key }
+    }
+
+    FolioBottomSheet(onDismiss, scrollable = true) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
-                CategoryBadge(slice.iconKey, size = 38.dp, iconSize = 18.dp)
+                CategoryBadge(slice.iconKey, size = 40.dp, iconSize = 20.dp)
                 Column {
                     Text(slice.categoryName, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     Text("${transactions.size} 笔 · 占比 ${slice.percentInt}%", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
@@ -39,21 +100,138 @@ internal fun CategoryDrilldownSheet(
             }
             AmountText(slice.amount, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary, masked = masked)
         }
-        if (transactions.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), Alignment.Center) {
-                Text("该分类暂无明细", style = MaterialTheme.typography.bodyMedium, color = colors.inkTertiary)
-            }
-        } else {
+
+        if (hasSubTransactions && subItems.isNotEmpty()) {
             FolioCard {
-                LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                    itemsIndexed(transactions, key = { _, tx -> tx.id }, contentType = { _, _ -> "tx_row" }) { idx, tx ->
-                        TransactionRow(tx, masked, onClick = { onClickTx(tx) })
-                        if (idx < transactions.lastIndex) HairlineDivider(startIndent = ANALYTICS_DIVIDER_INDENT)
+                Column(Modifier.fillMaxWidth().padding(FolioSpacing.lg), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text("子类构成", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                        Text(
+                            if (selectedSubKey == null) "点击子类筛选下方明细" else "已筛选 ${filteredTransactions.size} 笔 · 再点取消",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selectedSubKey == null) colors.inkTertiary else colors.accent,
+                        )
+                    }
+                    Canvas(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                    ) {
+                        val gapPx = if (subItems.size > 1) 2.dp.toPx() else 0f
+                        val availWidth = (size.width - gapPx * (subItems.size - 1)).coerceAtLeast(0f)
+                        var x = 0f
+                        subItems.forEachIndexed { idx, item ->
+                            val w = (availWidth * (item.amountMinor.toFloat() / totalSubMinor.toFloat())).coerceAtLeast(0f)
+                            val endX = if (idx == subItems.lastIndex) size.width else (x + w).coerceAtMost(size.width)
+                            if (endX > x) {
+                                drawRect(color = segmentColors[idx], topLeft = Offset(x, 0f), size = Size(endX - x, size.height))
+                            }
+                            x = endX + gapPx
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SubBreakdownRow(
+                            label = "全部",
+                            percent = 100,
+                            amountMinor = subItems.sumOf { it.amountMinor },
+                            leadingIcon = FolioIcons.Grid,
+                            accentColor = baseColor,
+                            selected = selectedSubKey == null,
+                            masked = masked,
+                            onClick = { selectedSubKey = null },
+                        )
+                        subItems.forEachIndexed { idx, item ->
+                            val selected = selectedSubKey == item.key
+                            SubBreakdownRow(
+                                label = item.label,
+                                percent = (item.amountMinor.toDouble() / totalSubMinor * 100.0).roundToInt(),
+                                amountMinor = item.amountMinor,
+                                leadingIcon = FolioIcons.forKey(item.iconKey),
+                                accentColor = segmentColors[idx],
+                                selected = selected,
+                                masked = masked,
+                                onClick = { selectedSubKey = if (selected) null else item.key },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpacing.xs), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text(
+                    text = selectedSubKey?.let { key -> subItems.firstOrNull { it.key == key }?.label?.let { "明细 · $it" } } ?: "交易明细",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selectedSubKey == null) colors.inkSecondary else colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text("${filteredTransactions.size} 笔", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
+            }
+            if (filteredTransactions.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), Alignment.Center) {
+                    Text("该分类暂无明细", style = MaterialTheme.typography.bodyMedium, color = colors.inkTertiary)
+                }
+            } else {
+                FolioCard {
+                    Column(Modifier.fillMaxWidth()) {
+                        filteredTransactions.forEachIndexed { idx, tx ->
+                            TransactionRow(tx, masked, onClick = { onClickTx(tx) })
+                            if (idx < filteredTransactions.lastIndex) HairlineDivider(startIndent = ANALYTICS_DIVIDER_INDENT)
+                        }
                     }
                 }
             }
         }
         Spacer(Modifier.height(FolioSpacing.md))
+    }
+}
+
+@Composable
+private fun SubBreakdownRow(
+    label: String,
+    percent: Int,
+    amountMinor: Long,
+    leadingIcon: ImageVector,
+    accentColor: Color,
+    selected: Boolean,
+    masked: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalFolioColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accentColor.copy(alpha = if (colors.isDark) 0.20f else 0.12f) else Color.Transparent)
+            .rowPressClickable(haptic = FolioHaptic.TICK, onClick = onClick)
+            .padding(horizontal = FolioSpacing.sm, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
+    ) {
+        Icon(leadingIcon, null, Modifier.size(16.dp), tint = accentColor)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            color = if (selected) colors.inkPrimary else colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "$percent%",
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = FolioTabularFeatures),
+            color = if (masked) colors.maskInk else colors.inkTertiary,
+        )
+        Spacer(Modifier.width(2.dp))
+        AmountText(
+            money = Money(amountMinor),
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+            color = if (selected) colors.inkPrimary else colors.inkSecondary,
+            masked = masked,
+        )
     }
 }
 

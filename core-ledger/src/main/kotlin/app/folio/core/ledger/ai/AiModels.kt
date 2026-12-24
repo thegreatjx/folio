@@ -67,6 +67,7 @@ data class AiCategoryOption(
     val id: String,
     val name: String,
     val isIncome: Boolean,
+    val parentId: String? = null,
 )
 
 data class AiAccountOption(

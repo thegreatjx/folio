@@ -80,17 +80,21 @@ data class FolioColors(
 ) {
     fun categoryColor(iconKey: String): Color {
         val (light, dark) = when (iconKey) {
-            "fork_knife" -> 0xFFE07B1F to 0xFFF5A94B
-            "train", "airplane" -> 0xFF2E74F6 to 0xFF60A5FA
-            "shopping_bag", "gift" -> 0xFFD94B87 to 0xFFF472B6
-            "house" -> 0xFF7C5CFF to 0xFFA78BFA
-            "film_strip", "repeat" -> 0xFF9353E8 to 0xFFC084FC
-            "first_aid" -> 0xFFD96B52 to 0xFFF0937E
-            "book_open" -> 0xFF0A97B8 to 0xFF22D3EE
-            "device_mobile" -> 0xFF4F66E8 to 0xFF8196F8
-            "basket" -> 0xFFD4961A to 0xFFF5C451
-            "briefcase", "trophy", "chart_line_up", "laptop", "envelope", "plus_circle" -> 0xFF0FA958 to 0xFF34D399
-            else -> 0xFF64768C to 0xFF8FA3BF
+            "fork_knife" -> 0xFFD36C1B to 0xFFFF934A
+            "train" -> 0xFF3666D5 to 0xFF4E85F5
+            "shopping_bag" -> 0xFFD05990 to 0xFFF396BD
+            "basket" -> 0xFF248677 to 0xFF6EC7B7
+            "house" -> 0xFF905D50 to 0xFFB08277
+            "film_strip" -> 0xFF9A56D4 to 0xFFC996FC
+            "device_mobile" -> 0xFF3F90CC to 0xFF67C0FA
+            "first_aid" -> 0xFFD55759 to 0xFFEE7C7B
+            "gift" -> 0xFFB02B52 to 0xFFD25D77
+            "book_open" -> 0xFF44969F to 0xFF4A9CA2
+            "repeat" -> 0xFF614BCB to 0xFF8E7BF5
+            "airplane" -> 0xFF007797 to 0xFF1BB1DE
+            "percent" -> 0xFFA88448 to 0xFFE4BA74
+            "briefcase", "trophy", "chart_line_up", "laptop", "envelope", "plus_circle", "arrow_u_up_left" -> 0xFF0D9862 to 0xFF3CCF95
+            else -> 0xFF64748B to 0xFF94A3B8
         }
         return Color(if (isDark) dark else light)
     }

@@ -68,6 +68,7 @@ internal fun DraftItemCard(
     onToggleEdit: () -> Unit,
     onUpdate: (AiDraftItem) -> Unit,
     onRemove: () -> Unit,
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
 ) {
     val colors = LocalFolioColors.current
     val catIcon = when (item.action) {
@@ -76,6 +77,8 @@ internal fun DraftItemCard(
         AiActionType.TRANSFER -> "arrows_left_right"
         else -> accountMap[item.categoryId]?.iconKey ?: "dots_three"
     }
+    val parentIconKey = accountMap[item.categoryId]?.parentId?.let { accountMap[it]?.iconKey }
+    val badgeTintKey = if (item.action == AiActionType.EXPENSE || item.action == AiActionType.INCOME) (parentIconKey ?: catIcon) else catIcon
     val accLabel = when (item.action) {
         AiActionType.TRANSFER -> "${item.accountName ?: "转出"} → ${item.toAccountName ?: "转入"}"
         else -> item.accountName ?: accountMap[item.accountId]?.name ?: "默认账户"
@@ -101,6 +104,7 @@ internal fun DraftItemCard(
                     size = 40.dp,
                     iconSize = 19.dp,
                     tintOverride = if (item.action == AiActionType.REFUND) colors.income else null,
+                    tintKey = badgeTintKey,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
@@ -191,6 +195,8 @@ internal fun DraftItemCard(
                     fundingAccounts = fundingAccounts,
                     expenseCategories = expenseCategories,
                     incomeCategories = incomeCategories,
+                    accountMap = accountMap,
+                    subcategoriesByParent = subcategoriesByParent,
                     onUpdate = onUpdate,
                 )
             } else {

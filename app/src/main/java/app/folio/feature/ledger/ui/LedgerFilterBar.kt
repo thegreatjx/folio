@@ -203,7 +203,7 @@ private fun CategoryFilterSheet(
     onApply: (Set<String>) -> Unit,
 ) {
     val colors = LocalFolioColors.current
-    val categories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE || it.type == AccountType.INCOME } }
+    val categories = remember(accounts) { accounts.filter { (it.type == AccountType.EXPENSE || it.type == AccountType.INCOME) && it.parentId == null } }
     var draft by remember(selectedIds) { mutableStateOf(selectedIds) }
 
     FolioBottomSheet(onDismiss) {

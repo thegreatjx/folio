@@ -1,6 +1,7 @@
 package app.folio.feature.ai.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,12 +26,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.folio.core.ledger.AccountType
 import app.folio.core.ledger.Money
 import app.folio.core.ledger.ai.AiActionType
 import app.folio.core.ledger.ai.AiDraftItem
 import app.folio.data.repo.AccountModel
 import app.folio.ui.components.FilterPill
 import app.folio.ui.components.PlaceholderTextField
+import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.LocalFolioColors
@@ -43,6 +47,8 @@ internal fun DraftItemInlineEditor(
     fundingAccounts: List<AccountModel>,
     expenseCategories: List<AccountModel>,
     incomeCategories: List<AccountModel>,
+    accountMap: Map<String, AccountModel> = emptyMap(),
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
     onUpdate: (AiDraftItem) -> Unit,
 ) {
     val colors = LocalFolioColors.current
@@ -56,9 +62,12 @@ internal fun DraftItemInlineEditor(
             AiActionType.entries.forEach { act ->
                 FilterPill(act.label, item.action == act, {
                     val cats = if (act == AiActionType.INCOME) incomeCategories else expenseCategories
+                    val expectedType = if (act == AiActionType.INCOME) AccountType.INCOME else AccountType.EXPENSE
                     val nextCat = when (act) {
                         AiActionType.TRANSFER, AiActionType.REIMBURSEMENT -> null
-                        else -> cats.firstOrNull { it.id == item.categoryId } ?: cats.firstOrNull()
+                        else -> cats.firstOrNull { it.id == item.categoryId }
+                            ?: accountMap[item.categoryId]?.takeIf { it.type == expectedType }
+                            ?: cats.firstOrNull()
                     }
                     val nextToAcc = if (act == AiActionType.TRANSFER) {
                         fundingAccounts.firstOrNull { it.id != item.accountId }
@@ -116,12 +125,43 @@ internal fun DraftItemInlineEditor(
 
         if (item.action != AiActionType.TRANSFER && item.action != AiActionType.REIMBURSEMENT) {
             val cats = if (item.action == AiActionType.INCOME) incomeCategories else expenseCategories
+            var activeParentId by remember(item.id, item.action) {
+                mutableStateOf(
+                    accountMap[item.categoryId]?.parentId?.takeIf { pid -> cats.any { it.id == pid } }
+                        ?: cats.firstOrNull { it.id == item.categoryId }?.id
+                        ?: cats.firstOrNull()?.id.orEmpty(),
+                )
+            }
+            val activeParent = cats.firstOrNull { it.id == activeParentId }
+            val activeSubs = activeParent?.let { subcategoriesByParent[it.id] }.orEmpty()
             Text("分类", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                cats.forEach { cat ->
-                    FilterPill(cat.name, item.categoryId == cat.id, {
-                        onUpdate(item.copy(categoryId = cat.id, categoryName = cat.name))
-                    })
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    cats.forEach { cat ->
+                        FilterPill(
+                            label = cat.name,
+                            selected = activeParentId == cat.id,
+                            onClick = {
+                                activeParentId = cat.id
+                                onUpdate(item.copy(categoryId = cat.id, categoryName = cat.name))
+                            },
+                        )
+                    }
+                }
+                if (activeParent != null && activeSubs.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterPill("全部${activeParent.name}", item.categoryId == activeParent.id, {
+                            onUpdate(item.copy(categoryId = activeParent.id, categoryName = activeParent.name))
+                        })
+                        activeSubs.forEach { sub ->
+                            FilterPill(
+                                label = sub.name,
+                                selected = item.categoryId == sub.id,
+                                onClick = { onUpdate(item.copy(categoryId = sub.id, categoryName = sub.name)) },
+                                leadingIcon = FolioIcons.forKey(sub.iconKey),
+                            )
+                        }
+                    }
                 }
             }
         }

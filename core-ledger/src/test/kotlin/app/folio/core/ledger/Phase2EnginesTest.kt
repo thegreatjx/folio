@@ -374,4 +374,53 @@ class Phase2EnginesTest {
         assertEquals(Money.ZERO, TransactionFilterEngine.computeRunningTotals(onlyTransfers).expense)
         assertEquals(Money.ZERO, TransactionFilterEngine.computeRunningTotals(onlyTransfers).income)
     }
+
+    @Test
+    fun `subcategory spending rolls up into parent in analytics budget and filter`() {
+        val dec = YearMonth.of(2026, 12)
+        val food = LedgerAccountMeta("cat-food", "餐饮", AccountType.EXPENSE, AccountSubType.EXPENSE_CATEGORY, "fork_knife", Money.ZERO, false)
+        val coffee = LedgerAccountMeta("cat-food-coffee", "咖啡茶饮", AccountType.EXPENSE, AccountSubType.EXPENSE_CATEGORY, "coffee", Money.ZERO, false, parentId = "cat-food")
+        val delivery = LedgerAccountMeta("cat-food-delivery", "外卖", AccountType.EXPENSE, AccountSubType.EXPENSE_CATEGORY, "moped", Money.ZERO, false, parentId = "cat-food")
+        val accounts = mapOf(food.id to food, coffee.id to coffee, delivery.id to delivery)
+
+        val txs = listOf(
+            expenseTx("t1", dec.atDay(10), "cat-food-coffee", "咖啡茶饮", "acc", "卡", Money.ofYuan(30)),
+            expenseTx("t2", dec.atDay(9), "cat-food-delivery", "外卖", "acc", "卡", Money.ofYuan(50)),
+            expenseTx("t3", dec.atDay(8), "cat-food", "餐饮", "acc", "卡", Money.ofYuan(20)),
+        )
+        val range = DateRange(dec.atDay(1), dec.atEndOfMonth())
+        val reportDirect = AnalyticsEngine.computeReport(AnalyticsPeriodKind.MONTH, range, txs, accounts, dec.atDay(15), isSortedDesc = true)
+        val index = DailyLedgerIndex.build(accounts.values.toList(), txs, isSortedDesc = true)
+        val reportIndex = index.computeReport(AnalyticsPeriodKind.MONTH, range, accounts, dec.atDay(15))
+
+        for (report in listOf(reportDirect, reportIndex)) {
+            assertEquals(1, report.expenseSlicesFull.size)
+            val slice = report.expenseSlicesFull.first()
+            assertEquals("cat-food", slice.categoryId)
+            assertEquals(Money.ofYuan(100), slice.amount)
+            assertEquals(3, slice.txCount)
+            assertEquals(setOf("cat-food-coffee", "cat-food-delivery"), slice.childCategoryIds.toSet())
+        }
+
+        val snap = BudgetPaceEngine.computeMonthSnapshot(
+            yearMonth = dec,
+            rules = listOf(BudgetRuleSpec("b-food", "cat-food", "DEFAULT", Money.ofYuan(80))),
+            accounts = accounts,
+            txs = txs,
+            today = dec.atDay(15),
+        )
+        val foodLine = snap.categoryBudgets.single()
+        assertEquals(Money.ofYuan(100), foodLine.spent)
+        assertEquals(BudgetPaceStatus.OVER, foodLine.status)
+        assertEquals(listOf("cat-food-delivery", "cat-food-coffee"), foodLine.topSubcategorySpends.map { it.accountId })
+
+        val filtered = TransactionFilterEngine.filter(
+            txs,
+            LedgerFilterState(categoryIds = setOf("cat-food"), timeFilter = TxTimeFilter.CURRENT_MONTH),
+            dec,
+            today = dec.atDay(15),
+            categoryParentMap = mapOf("cat-food-coffee" to "cat-food", "cat-food-delivery" to "cat-food"),
+        )
+        assertEquals(3, filtered.size)
+    }
 }

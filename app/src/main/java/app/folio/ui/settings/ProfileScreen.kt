@@ -54,6 +54,11 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import com.adamglin.PhosphorIcons
+import com.adamglin.phosphoricons.Duotone
+import com.adamglin.phosphoricons.duotone.*
+
+private val ProfileDuotone = PhosphorIcons.Duotone
 
 @Composable
 fun ProfileScreen(
@@ -210,10 +215,10 @@ fun ProfileScreen(
                             .padding(horizontal = FolioSpacing.sm, vertical = FolioSpacing.lg),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        ProfileGridItem(FolioIcons.Ledger, "账本管理", "${state.ledgers.size}个", onOpenLedgerManager, Modifier.weight(1f))
-                        ProfileGridItem(FolioIcons.Sliders, "预算节奏", state.monthlyBudget?.let { "已开启" } ?: "未开启", { onOpenBudgetHub(0) }, Modifier.weight(1f))
-                        ProfileGridItem(FolioIcons.Repeat, "周期固定", "${state.recurringSummary.totalCount}项", { onOpenBudgetHub(1) }, Modifier.weight(1f))
-                        ProfileGridItem(FolioIcons.Sparkle, "AI 助手", aiSummary, { onOpenSubPage(ProfileSubPage.AI_SETTINGS) }, Modifier.weight(1f))
+                        ProfileGridItem(ProfileDuotone.Notebook, if (colors.isDark) Color(0xFF6BA6F8) else Color(0xFF2B6CB8), "账本管理", "${state.ledgers.size}个", onOpenLedgerManager, Modifier.weight(1f))
+                        ProfileGridItem(ProfileDuotone.Gauge, if (colors.isDark) Color(0xFFF2B24E) else Color(0xFFC97A10), "预算节奏", state.monthlyBudget?.let { "已开启" } ?: "未开启", { onOpenBudgetHub(0) }, Modifier.weight(1f))
+                        ProfileGridItem(ProfileDuotone.Repeat, if (colors.isDark) Color(0xFF54CDBA) else Color(0xFF148C7E), "周期固定", "${state.recurringSummary.totalCount}项", { onOpenBudgetHub(1) }, Modifier.weight(1f))
+                        ProfileGridItem(ProfileDuotone.Sparkle, if (colors.isDark) Color(0xFFBC8CF5) else Color(0xFF8B46D9), "AI 助手", aiSummary, { onOpenSubPage(ProfileSubPage.AI_SETTINGS) }, Modifier.weight(1f))
                     }
                 }
             }
@@ -228,7 +233,8 @@ fun ProfileScreen(
                             modifier = Modifier.padding(start = FolioSpacing.lg, top = FolioSpacing.md, bottom = FolioSpacing.xs),
                         )
                         ProfileNavRow(
-                            icon = FolioIcons.Cloud,
+                            icon = ProfileDuotone.CloudArrowUp,
+                            tint = if (colors.isDark) Color(0xFF67BDF5) else Color(0xFF2B86C8),
                             title = "云端同步",
                             trailingText = syncSummary,
                             accentValue = cloudSyncState.config.isConfigured,
@@ -237,7 +243,8 @@ fun ProfileScreen(
                         )
                         HairlineDivider(startIndent = 48.dp)
                         ProfileNavRow(
-                            icon = FolioIcons.Lock,
+                            icon = ProfileDuotone.ShieldCheck,
+                            tint = if (colors.isDark) Color(0xFF4BCB98) else Color(0xFF148F63),
                             title = "数据备份与恢复",
                             trailingText = ".jzb / JSON",
                             accentValue = false,
@@ -246,7 +253,8 @@ fun ProfileScreen(
                         )
                         HairlineDivider(startIndent = 48.dp)
                         ProfileNavRow(
-                            icon = FolioIcons.Import,
+                            icon = ProfileDuotone.ArrowsDownUp,
+                            tint = if (colors.isDark) Color(0xFF9B94F6) else Color(0xFF5A54D4),
                             title = "账单导入与导出",
                             trailingText = "CSV / XLSX",
                             accentValue = false,
@@ -255,7 +263,8 @@ fun ProfileScreen(
                         )
                         HairlineDivider(startIndent = 48.dp)
                         ProfileNavRow(
-                            icon = FolioIcons.EyeOff,
+                            icon = ProfileDuotone.EyeSlash,
+                            tint = if (colors.isDark) Color(0xFFEBA265) else Color(0xFFC26B2D),
                             title = "已隐藏账户",
                             trailingText = if (state.archivedAccounts.isEmpty()) "无" else "${state.archivedAccounts.size} 个",
                             accentValue = state.archivedAccounts.isNotEmpty(),
@@ -276,7 +285,8 @@ fun ProfileScreen(
                             modifier = Modifier.padding(start = FolioSpacing.lg, top = FolioSpacing.md, bottom = FolioSpacing.xs),
                         )
                         ProfileNavRow(
-                            icon = FolioIcons.Grid,
+                            icon = ProfileDuotone.Palette,
+                            tint = if (colors.isDark) Color(0xFFF084B4) else Color(0xFFC94B82),
                             title = "主题与外观",
                             trailingText = state.prefs.themeMode.label,
                             accentValue = false,
@@ -304,6 +314,7 @@ fun ProfileScreen(
 @Composable
 private fun ProfileGridItem(
     icon: ImageVector,
+    tint: Color,
     label: String,
     subLabel: String,
     onClick: () -> Unit,
@@ -322,10 +333,10 @@ private fun ProfileGridItem(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(FolioRadii.cardInner))
-                .background(colors.surfaceSubtle),
+                .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp), tint = colors.inkPrimary)
+            Icon(icon, contentDescription = label, modifier = Modifier.size(21.dp), tint = tint)
         }
         Text(
             label,
@@ -347,6 +358,7 @@ private fun ProfileGridItem(
 @Composable
 private fun ProfileNavRow(
     icon: ImageVector,
+    tint: Color,
     title: String,
     trailingText: String,
     accentValue: Boolean,
@@ -367,11 +379,11 @@ private fun ProfileNavRow(
             Box(
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(FolioRadii.tag))
-                    .background(colors.surfaceSubtle),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, Modifier.size(17.dp), colors.inkPrimary)
+                Icon(icon, null, Modifier.size(18.dp), tint)
             }
             Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.inkPrimary)
         }

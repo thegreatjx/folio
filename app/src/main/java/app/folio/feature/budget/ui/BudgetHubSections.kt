@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.folio.core.ledger.BudgetLineProgress
 import app.folio.core.ledger.BudgetMonthSnapshot
 import app.folio.core.ledger.BudgetPaceStatus
@@ -36,6 +37,7 @@ import app.folio.ui.icons.FolioIcons
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.FolioTabularFeatures
 import app.folio.ui.theme.LocalFolioColors
+import kotlin.math.roundToInt
 
 @Composable
 internal fun TotalBudgetHeroCard(snapshot: BudgetMonthSnapshot, masked: Boolean, onEdit: () -> Unit) {
@@ -143,6 +145,22 @@ internal fun CategoryBudgetRow(
             )
         }
         BudgetPaceProgressBar(line.ratio, timeProgress, line.status, Modifier.padding(start = 50.dp), height = 8.dp, showTodayMarker = timeProgress in 0.01f..0.99f)
+        if ((line.status == BudgetPaceStatus.FAST || line.status == BudgetPaceStatus.OVER) && line.topSubcategorySpends.isNotEmpty()) {
+            val topSubs = line.topSubcategorySpends.take(2)
+            val insight = if (masked) {
+                topSubs.joinToString(" · ") { "${it.name} ••••" }
+            } else {
+                topSubs.joinToString(" · ") { "${it.name} ${it.spent.format()}（${(it.ratioOfParent * 100).roundToInt()}%）" }
+            }
+            Text(
+                text = insight,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontFeatureSettings = FolioTabularFeatures),
+                color = if (masked) colors.maskInk else colors.inkSecondary,
+                modifier = Modifier.padding(start = 50.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (onRebalance != null && (line.status == BudgetPaceStatus.OVER || line.status == BudgetPaceStatus.FAST)) {
             Row(Modifier.fillMaxWidth().padding(start = 50.dp), Arrangement.End) {
                 SoftActionButton(

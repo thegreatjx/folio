@@ -57,7 +57,9 @@ data class AccountModel(
     val brandColorHex: String? = null,
     val accountNote: String? = null,
     val archived: Boolean = false,
+    override val parentId: String? = null,
 ) : LedgerAccountView {
+    val isTopLevelCategory: Boolean get() = parentId == null
     val displayName: String get() = if (!cardLast4.isNullOrBlank()) "$name ($cardLast4)" else name
     val resolvedBank: BankPreset? get() = BankCatalog.findByCode(bankCode) ?: BankCatalog.matchByName(bankName ?: name)
     val owedAmount: Money get() = if (balance.isNegative) -balance else Money.ZERO
@@ -119,13 +121,21 @@ data class TransactionItem(
     override val excludeFromStats: Boolean,
     override val postings: List<PostingItem>,
     val tags: List<TagModel> = emptyList(),
+    val parentCategoryId: String? = null,
+    val parentCategoryName: String? = null,
+    val parentCategoryIconKey: String? = null,
 ) : BudgetTxView, LinkedFlowTxView, FilterableTxView {
+    val effectiveCategoryTintKey: String get() = parentCategoryIconKey ?: iconKey
+    val categoryFullPath: String? get() = when {
+        parentCategoryName != null && primaryCategoryName != null -> "$parentCategoryName · $primaryCategoryName"
+        else -> primaryCategoryName
+    }
     override val epochDay: Long = localDate.toEpochDay()
     override val titleText: String get() = title
     override val subtitleText: String get() = subtitle
     override val noteText: String? get() = note
     override val payeeText: String? get() = payee
-    override val primaryCategoryNameText: String? get() = primaryCategoryName
+    override val primaryCategoryNameText: String? get() = categoryFullPath
     override val primaryAccountNameText: String? get() = primaryAccountName
     override val postingAccountNames: List<String> get() = postings.map { it.accountName }
     override val tagIds: Set<String> get() = tags.mapTo(HashSet()) { it.id }
@@ -169,7 +179,7 @@ internal fun AccountBalanceRow.toModel() = AccountModel(
     repaymentDay = account.repaymentDay, includeInNetWorth = account.includeInNetWorth,
     iconKey = account.iconKey, sortOrder = account.sortOrder, bankCode = account.bankCode,
     bankName = account.bankName, brandColorHex = account.brandColorHex, accountNote = account.accountNote,
-    archived = account.archived,
+    archived = account.archived, parentId = account.parentId,
 )
 
 private fun joinParts(vararg parts: String?): String = parts.filterNot { it.isNullOrBlank() }.joinToString(" · ")
@@ -194,9 +204,27 @@ internal fun TransactionWithPostings.toItem(
     val inAcc = postingItems.firstOrNull { (it.accountType == AccountType.ASSET || it.accountType == AccountType.LIABILITY) && it.amount.isPositive }
     val note = transaction.note
 
+    val primaryCatAcc = accountMap[exp?.accountId ?: inc?.accountId]
+    val parentCatAcc = primaryCatAcc?.parentId?.let { accountMap[it] }
+    fun buildCatSubtitle(titleText: String, accName: String?): String {
+        val catHint = when {
+            parentCatAcc == null -> null
+            titleText == primaryCatAcc.name -> parentCatAcc.name
+            else -> primaryCatAcc.name
+        }
+        val cleanNote = note?.takeIf { it.isNotBlank() && it != titleText && it != catHint }
+        return joinParts(catHint, cleanNote, accName)
+    }
+
     val (title, subtitle, iconKey, amount, isExp, isInc) = when (kind) {
-        TransactionKind.EXPENSE -> DisplayTuple(transaction.payee ?: exp?.accountName ?: "支出", joinParts(note, outAcc?.accountName), exp?.iconKey ?: "dots_three", -(exp?.amount ?: Money.ZERO), true, false)
-        TransactionKind.INCOME -> DisplayTuple(transaction.payee ?: inc?.accountName ?: "收入", joinParts(note, inAcc?.accountName), inc?.iconKey ?: "plus_circle", -(inc?.amount ?: Money.ZERO), false, true)
+        TransactionKind.EXPENSE -> {
+            val t = transaction.payee ?: exp?.accountName ?: "支出"
+            DisplayTuple(t, buildCatSubtitle(t, outAcc?.accountName), exp?.iconKey ?: "dots_three", -(exp?.amount ?: Money.ZERO), true, false)
+        }
+        TransactionKind.INCOME -> {
+            val t = transaction.payee ?: inc?.accountName ?: "收入"
+            DisplayTuple(t, buildCatSubtitle(t, inAcc?.accountName), inc?.iconKey ?: "plus_circle", -(inc?.amount ?: Money.ZERO), false, true)
+        }
         TransactionKind.TRANSFER, TransactionKind.REPAYMENT -> DisplayTuple(
             if (kind == TransactionKind.REPAYMENT) "还款 · ${inAcc?.accountName ?: ""}" else "${outAcc?.accountName ?: ""} → ${inAcc?.accountName ?: ""}",
             joinParts(if (kind == TransactionKind.REPAYMENT) "从 ${outAcc?.accountName ?: ""} 支付" else null, exp?.let { "含手续费 ${it.amount.format()}" }, note).ifEmpty { "账户互转" },
@@ -225,6 +253,9 @@ internal fun TransactionWithPostings.toItem(
         iconKey, amount, isExp, isInc, channel, Money(transaction.discountMinor),
         transaction.payee, note, transaction.source, transaction.externalId, transaction.linkedTxId, reimburse,
         transaction.excludeFromBudget, transaction.excludeFromStats, postingItems, txTags,
+        parentCategoryId = parentCatAcc?.id,
+        parentCategoryName = parentCatAcc?.name,
+        parentCategoryIconKey = parentCatAcc?.iconKey,
     )
 }
 

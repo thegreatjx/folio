@@ -27,6 +27,15 @@ interface FolioDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLedgers(items: List<LedgerEntity>)
 
+    @Query("SELECT id FROM ledgers WHERE deleted_at IS NULL")
+    suspend fun getActiveLedgerIds(): List<String>
+
+    @Query("SELECT id FROM accounts WHERE ledger_id = :ledgerId AND deleted_at IS NULL")
+    suspend fun getActiveAccountIds(ledgerId: String): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAccountsIgnore(items: List<AccountEntity>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAccounts(items: List<AccountEntity>)
 

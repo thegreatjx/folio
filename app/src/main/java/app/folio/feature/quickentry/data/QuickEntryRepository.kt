@@ -48,10 +48,10 @@ class QuickEntryRepository(private val db: FolioDatabase) {
         val now = System.currentTimeMillis()
         dao.upsertQuickTemplates(
             listOf(
-                QuickTemplateEntity("tpl-metro", "地铁", Money.ofYuan(3).minor, SeedData.CAT_EXP_TRANSPORT, null, false, 10, now),
-                QuickTemplateEntity("tpl-breakfast", "早餐", Money.ofYuan(12).minor, SeedData.CAT_EXP_FOOD, null, false, 20, now),
-                QuickTemplateEntity("tpl-coffee", "咖啡", Money.ofYuan(15).minor, SeedData.CAT_EXP_FOOD, null, false, 30, now),
-                QuickTemplateEntity("tpl-lunch", "午饭", Money.ofYuan(25).minor, SeedData.CAT_EXP_FOOD, null, false, 40, now),
+                QuickTemplateEntity("tpl-metro", "地铁", Money.ofYuan(3).minor, SeedData.CAT_EXP_TRANS_TRANSIT, null, false, 10, now),
+                QuickTemplateEntity("tpl-breakfast", "早餐", Money.ofYuan(12).minor, SeedData.CAT_EXP_FOOD_MEAL, null, false, 20, now),
+                QuickTemplateEntity("tpl-coffee", "咖啡", Money.ofYuan(15).minor, SeedData.CAT_EXP_FOOD_DRINK, null, false, 30, now),
+                QuickTemplateEntity("tpl-lunch", "午饭", Money.ofYuan(25).minor, SeedData.CAT_EXP_FOOD_MEAL, null, false, 40, now),
             )
         )
     }

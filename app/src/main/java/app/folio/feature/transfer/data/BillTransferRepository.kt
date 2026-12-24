@@ -66,7 +66,13 @@ class BillTransferRepository(
                 TransactionKind.REFUND -> kotlin.math.abs(inP?.amountMinor ?: expP?.amountMinor ?: 0L)
                 else -> kotlin.math.abs(outP?.amountMinor ?: inP?.amountMinor ?: 0L)
             }
-            val categoryName = expP?.let { accounts[it.accountId]?.name } ?: incP?.let { accounts[it.accountId]?.name }.orEmpty()
+            val catEntity = expP?.let { accounts[it.accountId] } ?: incP?.let { accounts[it.accountId] }
+            val parentCatName = catEntity?.parentId?.let { accounts[it]?.name }
+            val categoryName = when {
+                catEntity == null -> ""
+                !parentCatName.isNullOrBlank() -> "$parentCatName/${catEntity.name}"
+                else -> catEntity.name
+            }
             val fromName = outP?.let { accounts[it.accountId]?.name } ?: inP?.let { accounts[it.accountId]?.name }.orEmpty()
             val toName = if (kind == TransactionKind.TRANSFER || kind == TransactionKind.REPAYMENT) {
                 inP?.let { accounts[it.accountId]?.name }.orEmpty()
@@ -200,9 +206,14 @@ class BillTransferRepository(
             }
         val categoryHints = activeAccounts
             .filter { it.accountType == AccountType.EXPENSE.name || it.accountType == AccountType.INCOME.name }
+            .sortedWith(compareBy<app.folio.data.db.AccountEntity> { it.parentId != null }.thenBy { it.sortOrder })
             .map { ParserCategoryHint(it.id, it.name, it.accountType == AccountType.INCOME.name) }
-        val rules = db.quickEntryDao().dumpCategoryRules().map {
+        val userRules = db.quickEntryDao().dumpCategoryRules().map {
             ParserCategoryRule(it.keyword, it.categoryId, it.hitCount)
+        }
+        val userRuleKws = userRules.mapTo(HashSet()) { it.keyword.trim().lowercase() }
+        val rules = userRules + SeedData.presetSubcategoryRules(ledgerId).filter {
+            it.keyword.trim().lowercase() !in userRuleKws
         }
         val existingIds = dao.getAllExternalIds(ledgerId).toMutableSet()
         val activeTxs = dao.dumpTransactions().filter { it.ledgerId == ledgerId && it.deletedAt == null }

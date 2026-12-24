@@ -146,7 +146,7 @@ fun TransactionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FolioSpacing.md),
     ) {
-        CategoryBadge(item.iconKey, size = 38.dp, iconSize = 19.dp, tintOverride = badgeTint)
+        CategoryBadge(item.iconKey, size = 38.dp, iconSize = 19.dp, tintOverride = badgeTint, tintKey = item.effectiveCategoryTintKey)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

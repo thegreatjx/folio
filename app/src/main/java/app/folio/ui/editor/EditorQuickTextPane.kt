@@ -2,6 +2,7 @@ package app.folio.ui.editor
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +54,7 @@ internal fun ColumnScope.EditorQuickTextPane(
     onApplyTemplate: (QuickTemplateModel) -> Unit, onAddTemplate: () -> Unit, onEditTemplate: (QuickTemplateModel) -> Unit,
     onLearnCategoryRule: (String, String) -> Unit, onSwitchToAa: (ParsedEntry) -> Unit,
     onSwitchToKeypad: () -> Unit, onSubmitSmart: (Boolean) -> Unit,
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
 ) {
     val colors = LocalFolioColors.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -88,7 +90,8 @@ internal fun ColumnScope.EditorQuickTextPane(
         editingChipField?.let { (idx, field) ->
             parsedEntries.getOrNull(idx)?.let { target ->
                 EditorChipEditCard(target, field, incomeCategories, expenseCategories, fundingAccounts, today, onLearnCategoryRule,
-                    onUpdate = { parsedEntries[idx] = it }, onDone = { editingChipField = null })
+                    onUpdate = { parsedEntries[idx] = it }, onDone = { editingChipField = null },
+                    accountMap = accountMap, subcategoriesByParent = subcategoriesByParent)
             }
         }
     }
@@ -132,6 +135,8 @@ private fun EditorChipEditCard(
     target: ParsedEntry, field: String, incomeCategories: List<AccountModel>, expenseCategories: List<AccountModel>,
     fundingAccounts: List<AccountModel>, today: LocalDate, onLearnCategoryRule: (String, String) -> Unit,
     onUpdate: (ParsedEntry) -> Unit, onDone: () -> Unit,
+    accountMap: Map<String, AccountModel> = emptyMap(),
+    subcategoriesByParent: Map<String, List<AccountModel>> = emptyMap(),
 ) {
     val colors = LocalFolioColors.current
     FolioCard {
@@ -140,19 +145,49 @@ private fun EditorChipEditCard(
                 Text(when (field) { "cat" -> "修改分类"; "acc" -> "修改付款/入账账户"; else -> "修改日期" }, style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                 Text("完成", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.accent, modifier = Modifier.pressScaleClickable(haptic = FolioHaptic.TICK, onClick = onDone))
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                when (field) {
-                    "cat" -> (if (target.kind == ParsedEntryKind.INCOME) incomeCategories else expenseCategories).forEach { cat ->
-                        FilterPill(cat.name, target.categoryId == cat.id, {
-                            onUpdate(target.copy(categoryId = cat.id, categoryName = cat.name, confidence = target.confidence + (ParsedField.CATEGORY to 1f)))
-                            SmartInputParser.extractLearningKeyword(target.note, target.rawSegment)?.let { kw -> onLearnCategoryRule(kw, cat.id) }
-                            onDone()
-                        })
+            when (field) {
+                "cat" -> {
+                    val catPool = if (target.kind == ParsedEntryKind.INCOME) incomeCategories else expenseCategories
+                    var activeParentId by remember(target.categoryId, catPool) {
+                        mutableStateOf(
+                            accountMap[target.categoryId]?.parentId?.takeIf { pid -> catPool.any { it.id == pid } }
+                                ?: catPool.firstOrNull { it.id == target.categoryId }?.id
+                                ?: catPool.firstOrNull()?.id.orEmpty(),
+                        )
                     }
-                    "acc" -> fundingAccounts.forEach { acc ->
+                    val activeParent = catPool.firstOrNull { it.id == activeParentId }
+                    val activeSubs = activeParent?.let { subcategoriesByParent[it.id] }.orEmpty()
+                    val applyCat: (AccountModel, Boolean) -> Unit = { cat, close ->
+                        onUpdate(target.copy(categoryId = cat.id, categoryName = cat.name, confidence = target.confidence + (ParsedField.CATEGORY to 1f)))
+                        SmartInputParser.extractLearningKeyword(target.note, target.rawSegment)?.let { kw -> onLearnCategoryRule(kw, cat.id) }
+                        if (close) onDone()
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm)) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            catPool.forEach { cat ->
+                                FilterPill(cat.name, activeParentId == cat.id, {
+                                    activeParentId = cat.id
+                                    applyCat(cat, subcategoriesByParent[cat.id].isNullOrEmpty())
+                                })
+                            }
+                        }
+                        if (activeParent != null && activeSubs.isNotEmpty()) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterPill("全部${activeParent.name}", target.categoryId == activeParent.id, { applyCat(activeParent, true) })
+                                activeSubs.forEach { sub ->
+                                    FilterPill(sub.name, target.categoryId == sub.id, { applyCat(sub, true) })
+                                }
+                            }
+                        }
+                    }
+                }
+                "acc" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    fundingAccounts.forEach { acc ->
                         FilterPill(acc.displayName, target.accountId == acc.id, { onUpdate(target.copy(accountId = acc.id, confidence = target.confidence + (ParsedField.ACCOUNT to 1f))); onDone() })
                     }
-                    else -> listOf("今天" to today, "昨天" to today.minusDays(1), "前天" to today.minusDays(2), "3天前" to today.minusDays(3)).forEach { (lbl, d) ->
+                }
+                else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("今天" to today, "昨天" to today.minusDays(1), "前天" to today.minusDays(2), "3天前" to today.minusDays(3)).forEach { (lbl, d) ->
                         FilterPill(lbl, target.date == d, { onUpdate(target.copy(date = d)); onDone() })
                     }
                 }

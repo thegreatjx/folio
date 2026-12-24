@@ -2,6 +2,7 @@ package app.folio.data.backup
 
 import androidx.room.withTransaction
 import app.folio.data.db.FolioDatabase
+import app.folio.data.db.SeedData
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -57,6 +58,13 @@ object SnapshotRestoreHelper {
             if (s.quickTemplates.isNotEmpty()) qeDao.upsertQuickTemplates(s.quickTemplates)
             p2Dao.clearRecurringRules()
             if (s.recurringRules.isNotEmpty()) p2Dao.upsertRecurringRules(s.recurringRules)
+            for (ledgerId in dao.getActiveLedgerIds()) {
+                val existingIds = dao.getActiveAccountIds(ledgerId).toHashSet()
+                val missingSubs = SeedData.defaultSubcategoryAccounts(ledgerId).filter { sub ->
+                    sub.id !in existingIds && (sub.parentId == null || sub.parentId in existingIds)
+                }
+                if (missingSubs.isNotEmpty()) dao.insertAccountsIgnore(missingSubs)
+            }
         }
     }
 

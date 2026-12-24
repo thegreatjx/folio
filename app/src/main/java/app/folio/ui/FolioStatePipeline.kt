@@ -168,7 +168,8 @@ internal fun buildFolioStatePipeline(
     }.flowOn(Dispatchers.Default)
 
     val filterFlow = combine(ledgerFilter, selectedMonth, baseDataFlow) { filter, ym, base ->
-        val filtered = TransactionFilterEngine.filter(base.allItems, filter, ym, LocalDate.now())
+        val catParentMap = base.accounts.mapNotNull { a -> a.parentId?.let { a.id to it } }.toMap()
+        val filtered = TransactionFilterEngine.filter(base.allItems, filter, ym, LocalDate.now(), catParentMap)
         FilterBundle(filter, filtered, TransactionFilterEngine.computeRunningTotals(filtered))
     }.flowOn(Dispatchers.Default)
 
@@ -206,7 +207,12 @@ internal fun buildFolioStatePipeline(
             filteredTransactions = f.filtered,
             runningTotals = f.totals,
             prefs = ui.prefs,
-            categoryRules = ui.rules,
+            categoryRules = run {
+                val userKws = ui.rules.mapTo(HashSet()) { it.keyword.trim().lowercase() }
+                ui.rules + SeedData.presetSubcategoryRules(base.activeLedgerId).filter {
+                    it.keyword.trim().lowercase() !in userKws
+                }
+            },
             quickTemplates = ui.templates,
             searchQuery = f.filter.query,
         )

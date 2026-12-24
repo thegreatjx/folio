@@ -32,7 +32,7 @@ import app.folio.ui.theme.FolioRadii
 import app.folio.ui.theme.FolioSpacing
 import app.folio.ui.theme.LocalFolioColors
 
-data class NavTabSpec(val label: String, val icon: ImageVector)
+data class NavTabSpec(val label: String, val icon: ImageVector, val selectedIcon: ImageVector = icon)
 
 @Composable
 fun FloatingNavDock(
@@ -142,7 +142,7 @@ private fun DockTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(tab.icon, tab.label, Modifier.size(20.dp), tint)
+        Icon(if (selected) tab.selectedIcon else tab.icon, tab.label, Modifier.size(20.dp), tint)
         Spacer(Modifier.height(2.dp))
         Text(
             tab.label,

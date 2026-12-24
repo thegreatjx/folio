@@ -81,7 +81,7 @@ fun TransactionDetailSheet(
         accounts.filter { (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) && it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE }
     }
     val assetAccounts = remember(accounts) { accounts.filter { it.type == AccountType.ASSET && it.subType != AccountSubType.RECEIVABLE } }
-    val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE } }
+    val expenseCategories = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE && it.parentId == null } }
     val timeStr = remember(tx.occurredAt) { Instant.ofEpochMilli(tx.occurredAt).atZone(ZoneId.systemDefault()).format(RECEIPT_TIME_FMT) }
     val canRefund = tx.kind == TransactionKind.EXPENSE && tx.primaryCategoryId != null && (refundState == null || !refundState.isFullyRefunded)
     val canSettle = tx.kind == TransactionKind.REIMBURSE_ADVANCE &&
@@ -145,7 +145,7 @@ private fun DetailReceiptCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(FolioSpacing.sm),
         ) {
-            CategoryBadge(tx.iconKey, size = 52.dp, iconSize = 24.dp)
+            CategoryBadge(tx.iconKey, size = 52.dp, iconSize = 24.dp, tintKey = tx.effectiveCategoryTintKey)
             Text(tx.title, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -177,7 +177,7 @@ private fun DetailReceiptCard(
         Column(modifier = Modifier.fillMaxWidth().padding(FolioSpacing.xl), verticalArrangement = Arrangement.spacedBy(FolioSpacing.md)) {
             ReceiptMetaRow("类型", tx.kind.label)
             tx.primaryAccountName?.let { ReceiptMetaRow("账户", it) }
-            tx.primaryCategoryName?.let { ReceiptMetaRow("分类", it) }
+            ReceiptMetaRow("分类", tx.categoryFullPath ?: tx.primaryCategoryName ?: "-")
             ReceiptMetaRow("时间", timeStr)
             if (!tx.note.isNullOrBlank()) ReceiptMetaRow("备注", tx.note)
             if (tx.discount.isPositive) {

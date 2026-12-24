@@ -33,7 +33,7 @@ internal fun TopExpensesCard(items: List<Pair<TransactionItem, Money>>, masked: 
                 Alignment.CenterVertically,
             ) {
                 Text("${idx + 1}", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = FolioTabularFeatures), color = if (idx < 3) colors.accent else colors.inkTertiary, modifier = Modifier.width(18.dp), textAlign = TextAlign.Center)
-                CategoryBadge(tx.iconKey, size = 36.dp, iconSize = 17.dp)
+                CategoryBadge(tx.iconKey, size = 36.dp, iconSize = 17.dp, tintKey = tx.effectiveCategoryTintKey)
                 Column(Modifier.weight(1f)) {
                     Text(tx.title, style = MaterialTheme.typography.bodyLarge, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${tx.localDate.monthValue}月${tx.localDate.dayOfMonth}日 · ${tx.subtitle}", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)

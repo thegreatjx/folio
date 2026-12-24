@@ -376,7 +376,8 @@ class FolioViewModel(
 
     fun commitAiDrafts(items: List<AiDraftItem>) {
         if (items.isEmpty()) return
-        val drafts = aiRepo.buildDraftTransactions(items, uiState.value.accounts, uiState.value.prefs.lastAccountId)
+        val state = uiState.value
+        val drafts = aiRepo.buildDraftTransactions(items, state.accounts, state.prefs.lastAccountId, ledgerId = state.activeLedgerId)
         if (drafts.isEmpty()) { _toastEvent.value = UndoEvent("没有可入账的有效草稿"); return }
         val totalMinor = items.sumOf { it.amount.minor }
         val summary = if (drafts.size == 1) "AI 草稿已入账 ${Money(totalMinor).format()}" else "已批量入账 ${drafts.size} 笔 AI 草稿"

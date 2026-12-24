@@ -188,7 +188,7 @@ fun AnalyticsScreen(
 
     drilldownSlice?.let { (slice, isIncome) ->
         val range = report?.range
-        val targetIds = remember(slice) { if (slice.isMergedOther) slice.mergedCategoryIds.toSet() else setOf(slice.categoryId) }
+        val targetIds = remember(slice) { if (slice.isMergedOther) slice.mergedCategoryIds.toSet() else (setOf(slice.categoryId) + slice.childCategoryIds) }
         val matchingTxs = remember(state.allTransactions, range, targetIds, isIncome) {
             if (range == null) emptyList() else state.allTransactions.filter { tx ->
                 !tx.excludeFromStats && tx.localDate in range && tx.postings.any { p ->

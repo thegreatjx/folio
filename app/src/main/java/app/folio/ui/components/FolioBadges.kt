@@ -42,12 +42,13 @@ fun CategoryBadge(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     size: Dp = 38.dp,
-    iconSize: Dp = 19.dp,
+    iconSize: Dp = 20.dp,
     tintOverride: Color? = null,
     monochromeWhenUnselected: Boolean = false,
+    tintKey: String = iconKey,
 ) {
     val colors = LocalFolioColors.current
-    val catColor = tintOverride ?: colors.categoryColor(iconKey)
+    val catColor = tintOverride ?: colors.categoryColor(tintKey)
     val scaleModifier = if (selected) {
         val scale by animateFloatAsState(
             1.06f,
@@ -62,7 +63,7 @@ fun CategoryBadge(
     val bgColor = when {
         selected -> catColor
         monochromeWhenUnselected -> colors.surfaceSubtle
-        else -> catColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+        else -> catColor.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
     }
     val fgColor = when {
         selected -> Color.White
@@ -77,7 +78,12 @@ fun CategoryBadge(
             .background(bgColor),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(FolioIcons.forKey(iconKey), null, Modifier.size(iconSize), fgColor)
+        val badgeIcon = when {
+            selected -> FolioIcons.forKeyFill(iconKey)
+            iconSize >= 18.dp -> FolioIcons.forKeyDuotone(iconKey)
+            else -> FolioIcons.forKey(iconKey)
+        }
+        Icon(badgeIcon, null, Modifier.size(iconSize), fgColor)
     }
 }
 

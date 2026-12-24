@@ -1,6 +1,6 @@
 package app.folio.ui.editor
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -9,14 +9,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -71,7 +69,13 @@ fun EditTransactionSheet(
     val fundingAccounts = remember(accounts) {
         accounts.filter { (it.type == AccountType.ASSET || it.type == AccountType.LIABILITY) && it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE }
     }
-    val categories = remember(accounts, isExpense) { accounts.filter { it.type == (if (isExpense) AccountType.EXPENSE else AccountType.INCOME) } }
+    val categories = remember(accounts, isExpense) {
+        accounts.filter { it.type == (if (isExpense) AccountType.EXPENSE else AccountType.INCOME) && it.parentId == null }.sortedBy { it.sortOrder }
+    }
+    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
+    val subcategoriesByParent = remember(accounts) {
+        accounts.filter { it.parentId != null }.sortedBy { it.sortOrder }.groupBy { it.parentId.orEmpty() }
+    }
 
     val submit = {
         val amt = Money.parse(amountInput.trim())
@@ -104,7 +108,23 @@ fun EditTransactionSheet(
             }
             EditAmountCard(isExpense, amountInput, { amountInput = it; errorMsg = null }, discount, refundState, { showDiscountSheet = true })
             Text("分类", style = MaterialTheme.typography.labelMedium, color = LocalFolioColors.current.inkSecondary)
-            EditCategoryStaticGrid(categories, categoryId, onSelect = { categoryId = it; errorMsg = null })
+            val selectedParentId = accountMap[categoryId]?.parentId
+            val activeParent = categories.firstOrNull { it.id == (selectedParentId ?: categoryId) }
+            val activeSubs = activeParent?.let { subcategoriesByParent[it.id] }.orEmpty()
+            Column(verticalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
+                EditCategoryStaticGrid(categories, categoryId, accountMap, onSelect = { categoryId = it; errorMsg = null })
+                AnimatedVisibility(visible = activeParent != null && activeSubs.isNotEmpty()) {
+                    if (activeParent != null) {
+                        EditorSubcategoryStrip(
+                            parent = activeParent,
+                            subcategories = activeSubs,
+                            selectedCatId = categoryId,
+                            onSelect = { categoryId = it; errorMsg = null },
+                            horizontalPadding = 0.dp,
+                        )
+                    }
+                }
+            }
             EditMetaFields(accounts, fundingAccounts, accountId, chosenDateTime, selectedTagIds.size, note, { note = it },
                 { showAccountSheet = true }, { showDateSheet = true }, { showTagSheet = true })
             errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = LocalFolioColors.current.danger) }
@@ -126,6 +146,7 @@ fun EditTransactionSheet(
 private fun EditCategoryStaticGrid(
     categories: List<AccountModel>,
     selectedCatId: String,
+    accountMap: Map<String, AccountModel> = emptyMap(),
     onSelect: (String) -> Unit,
 ) {
     val colors = LocalFolioColors.current
@@ -133,8 +154,7 @@ private fun EditCategoryStaticGrid(
         categories.chunked(5).forEach { rowCats ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpacing.xs)) {
                 rowCats.forEach { cat ->
-                    val isSel = cat.id == selectedCatId
-                    val bgColor by animateColorAsState(if (isSel) colors.categoryColor(cat.iconKey) else colors.surfaceSubtle, label = "category_tile_bg")
+                    val isSel = cat.id == selectedCatId || accountMap[selectedCatId]?.parentId == cat.id
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -144,12 +164,7 @@ private fun EditCategoryStaticGrid(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Box(
-                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(FolioRadii.cardInner)).background(bgColor),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(FolioIcons.forKey(cat.iconKey), null, Modifier.size(22.dp), tint = if (isSel) Color.White else colors.inkSecondary)
-                        }
+                        CategoryBadge(iconKey = cat.iconKey, selected = isSel, size = 44.dp, iconSize = 22.dp)
                         Text(
                             text = cat.name,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal),

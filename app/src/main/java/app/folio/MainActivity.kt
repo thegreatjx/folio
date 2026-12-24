@@ -179,10 +179,10 @@ private fun FolioRootScaffold(
 
     val navTabs = remember {
         listOf(
-            NavTabSpec("明细", FolioIcons.Ledger),
-            NavTabSpec("统计", FolioIcons.Analytics),
-            NavTabSpec("资产", FolioIcons.Assets),
-            NavTabSpec("我的", FolioIcons.Profile),
+            NavTabSpec("明细", FolioIcons.Ledger, FolioIcons.LedgerFill),
+            NavTabSpec("统计", FolioIcons.Analytics, FolioIcons.AnalyticsFill),
+            NavTabSpec("资产", FolioIcons.Assets, FolioIcons.AssetsFill),
+            NavTabSpec("我的", FolioIcons.Profile, FolioIcons.ProfileFill),
         )
     }
     val openQuickAdd = remember { { editorArgs = EditorLaunchArgs() } }

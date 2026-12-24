@@ -72,8 +72,11 @@ fun AiDraftConfirmOverlay(
                 it.subType != AccountSubType.RECEIVABLE && it.subType != AccountSubType.PAYABLE
         }
     }
-    val expCats = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE } }
-    val incCats = remember(accounts) { accounts.filter { it.type == AccountType.INCOME } }
+    val expCats = remember(accounts) { accounts.filter { it.type == AccountType.EXPENSE && it.parentId == null }.sortedBy { it.sortOrder } }
+    val incCats = remember(accounts) { accounts.filter { it.type == AccountType.INCOME && it.parentId == null }.sortedBy { it.sortOrder } }
+    val subcategoriesByParent = remember(accounts) {
+        accounts.filter { it.parentId != null }.sortedBy { it.sortOrder }.groupBy { it.parentId.orEmpty() }
+    }
     val expenseMinor = drafts.filter { it.action == AiActionType.EXPENSE || it.action == AiActionType.REIMBURSEMENT }
         .sumOf { it.amount.minor }
     val inflowMinor = drafts.filter { it.action == AiActionType.INCOME || it.action == AiActionType.REFUND }
@@ -148,6 +151,7 @@ fun AiDraftConfirmOverlay(
                     fundingAccounts = fundingAccounts,
                     expenseCategories = expCats,
                     incomeCategories = incCats,
+                    subcategoriesByParent = subcategoriesByParent,
                     onToggleEdit = { editingId = if (isEditing) null else item.id },
                     onUpdate = { updated -> drafts[idx] = updated },
                     onRemove = {

@@ -28,6 +28,7 @@ interface LedgerAccountView {
     val iconKey: String
     val balance: Money
     val includeInNetWorth: Boolean
+    val parentId: String? get() = null
 }
 
 interface LedgerPostingView {
@@ -55,6 +56,7 @@ data class LedgerAccountMeta(
     override val iconKey: String,
     val currentBalance: Money,
     override val includeInNetWorth: Boolean,
+    override val parentId: String? = null,
 ) : LedgerAccountView {
     override val balance: Money get() = currentBalance
 }
@@ -81,6 +83,7 @@ data class CategorySlice(
     val categoryId: String, val categoryName: String, val iconKey: String,
     val amount: Money, val exactRatio: Double, val percentInt: Int,
     val txCount: Int, val mergedCategoryIds: List<String> = emptyList(),
+    val childCategoryIds: List<String> = emptyList(),
 ) { val isMergedOther: Boolean get() = mergedCategoryIds.isNotEmpty() }
 
 data class TrendBucket(
@@ -139,8 +142,16 @@ internal class FlatCatTable(initCap: Int = 32) {
         if (size * 2 >= keys.size) grow()
         val mask = keys.size - 1
         var slot = id.hashCode() and mask
-        while (keys[slot] != null) slot = (slot + 1) and mask
-        keys[slot] = id; minors[slot] = delta; counts[slot] = count; size++
+        while (true) {
+            val k = keys[slot]
+            if (k == null) {
+                keys[slot] = id; minors[slot] = delta; counts[slot] = count; size++; return
+            }
+            if (k === id || k == id) {
+                minors[slot] += delta; counts[slot] += count; return
+            }
+            slot = (slot + 1) and mask
+        }
     }
 
     private fun grow() {
@@ -495,7 +506,10 @@ object AnalyticsEngine {
         val combined = head + CategorySlice(
             MERGED_OTHER_ID, "其他 (${tail.size}项)", "dots_three",
             Money(tail.sumOf { it.amount.minor }), 0.0, 0, tail.sumOf { it.txCount },
-            tail.flatMap { if (it.isMergedOther) it.mergedCategoryIds else listOf(it.categoryId) },
+            tail.flatMap {
+                if (it.isMergedOther) it.mergedCategoryIds
+                else listOf(it.categoryId) + it.childCategoryIds
+            }.distinct(),
         )
         val total = combined.sumOf { it.amount.minor }.coerceAtLeast(1L).toDouble()
         val percents = allocateExactPercentages(combined.map { it.amount.minor })
@@ -624,28 +638,50 @@ object AnalyticsEngine {
         table: FlatCatTable, accounts: Map<String, LedgerAccountView>, fallbackName: String, fallbackIcon: String,
     ): List<CategorySlice> {
         if (table.size == 0) return emptyList()
-        val idxList = IntArray(table.size); var n = 0
+        val rolled = FlatCatTable(32)
+        val childIdsByRoot = HashMap<String, LinkedHashSet<String>>()
         for (s in table.keys.indices) {
-            if (table.keys[s] != null && table.minors[s] > 0L) idxList[n++] = s
+            val rawId = table.keys[s] ?: continue
+            val m = table.minors[s]
+            if (m == 0L) continue
+            val acc = accounts[rawId]
+            val parentId = acc?.parentId?.takeIf { it in accounts }
+            val rootId = parentId ?: rawId
+            rolled.addWithCount(rootId, m, table.counts[s])
+            if (parentId != null && m > 0L) {
+                childIdsByRoot.getOrPut(rootId) { LinkedHashSet() }.add(rawId)
+            }
+        }
+        val idxList = IntArray(rolled.size); var n = 0
+        for (s in rolled.keys.indices) {
+            if (rolled.keys[s] != null && rolled.minors[s] > 0L) idxList[n++] = s
         }
         if (n == 0) return emptyList()
-        // Insertion sort on tiny category count (typically <= 15) — zero boxed Array<Int> allocation
         for (i in 1 until n) {
-            val cur = idxList[i]; val curM = table.minors[cur]; val curK = table.keys[cur]!!
+            val cur = idxList[i]; val curM = rolled.minors[cur]; val curK = rolled.keys[cur]!!
             var j = i - 1
             while (j >= 0) {
-                val p = idxList[j]; val pM = table.minors[p]
-                if (pM < curM || (pM == curM && table.keys[p]!! > curK)) { idxList[j + 1] = p; j-- } else break
+                val p = idxList[j]; val pM = rolled.minors[p]
+                if (pM < curM || (pM == curM && rolled.keys[p]!! > curK)) { idxList[j + 1] = p; j-- } else break
             }
             idxList[j + 1] = cur
         }
         var total = 0L
-        val amounts = List(n) { val m = table.minors[idxList[it]]; total += m; m }
+        val amounts = List(n) { val m = rolled.minors[idxList[it]]; total += m; m }
         val denom = total.coerceAtLeast(1L).toDouble()
         val percents = allocateExactPercentages(amounts)
         return List(n) { i ->
-            val s = idxList[i]; val id = table.keys[s]!!; val acc = accounts[id]; val m = table.minors[s]
-            CategorySlice(id, acc?.name ?: fallbackName, acc?.iconKey ?: fallbackIcon, Money(m), m.toDouble() / denom, percents[i], table.counts[s].coerceAtLeast(1))
+            val s = idxList[i]; val id = rolled.keys[s]!!; val acc = accounts[id]; val m = rolled.minors[s]
+            CategorySlice(
+                categoryId = id,
+                categoryName = acc?.name ?: fallbackName,
+                iconKey = acc?.iconKey ?: fallbackIcon,
+                amount = Money(m),
+                exactRatio = m.toDouble() / denom,
+                percentInt = percents[i],
+                txCount = rolled.counts[s].coerceAtLeast(1),
+                childCategoryIds = childIdsByRoot[id]?.toList() ?: emptyList(),
+            )
         }
     }
 
@@ -949,7 +985,7 @@ class DailyLedgerIndex private constructor(
     }
 
     companion object {
-        private const val MAX_PREFIX_CATS = 64
+        private const val MAX_PREFIX_CATS = 128
 
         fun build(accounts: List<LedgerAccountView>, txs: List<LedgerTxView>, isSortedDesc: Boolean = false): DailyLedgerIndex {
             val sorted: List<LedgerTxView> = if (isSortedDesc || isAlreadyDesc(txs)) txs else txs.sortedByDescending { it.epochDay }
