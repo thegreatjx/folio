@@ -42,7 +42,7 @@ private fun computeImmersionCollapse(listState: LazyListState, fadeRangePx: Floa
 }
 
 @Composable
-fun CopilotImmersionHeader(
+fun FolioImmersionHeader(
     listState: LazyListState,
     modifier: Modifier = Modifier,
     backdropHeight: Dp = 276.dp,
@@ -91,7 +91,7 @@ fun CopilotImmersionHeader(
 }
 
 @Composable
-fun CopilotStatusBarScrim(
+fun FolioStatusBarScrim(
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {

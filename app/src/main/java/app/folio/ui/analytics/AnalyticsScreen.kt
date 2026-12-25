@@ -86,7 +86,7 @@ fun AnalyticsScreen(
     val canStep = showCalendar || analyticsState.analyticsPeriodKind != AnalyticsPeriodKind.ALL
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        CopilotImmersionHeader(
+        FolioImmersionHeader(
             listState = listState,
             backdropHeight = 264.dp,
             onCollapseChanged = onHeaderCollapsedChange,
@@ -188,7 +188,7 @@ fun AnalyticsScreen(
                 }
             }
         }
-        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
+        FolioStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 
     drilldownSlice?.let { (slice, isIncome) ->

@@ -41,8 +41,8 @@ import androidx.compose.ui.unit.sp
 import app.folio.feature.ai.data.AiStoredState
 import app.folio.feature.sync.data.CloudSyncStoredState
 import app.folio.ui.FolioUiState
-import app.folio.ui.components.CopilotImmersionHeader
-import app.folio.ui.components.CopilotStatusBarScrim
+import app.folio.ui.components.FolioImmersionHeader
+import app.folio.ui.components.FolioStatusBarScrim
 import app.folio.ui.components.FolioCard
 import app.folio.ui.components.FolioHaptic
 import app.folio.ui.components.HairlineDivider
@@ -94,7 +94,7 @@ fun ProfileScreen(
             .fillMaxSize()
             .background(colors.canvas),
     ) {
-        CopilotImmersionHeader(
+        FolioImmersionHeader(
             listState = listState,
             backdropHeight = 264.dp,
             onCollapseChanged = onHeaderCollapsedChange,
@@ -307,7 +307,7 @@ fun ProfileScreen(
                 )
             }
         }
-        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
+        FolioStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 

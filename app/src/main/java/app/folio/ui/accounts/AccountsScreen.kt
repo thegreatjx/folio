@@ -85,7 +85,7 @@ fun AccountsScreen(
     }
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        CopilotImmersionHeader(
+        FolioImmersionHeader(
             listState = listState,
             backdropHeight = 256.dp,
             onCollapseChanged = onHeaderCollapsedChange,
@@ -325,7 +325,7 @@ fun AccountsScreen(
                 }
             }
         }
-        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
+        FolioStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 
     detailAccount?.let { acc ->

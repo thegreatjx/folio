@@ -114,7 +114,7 @@ fun HomeScreen(
     }
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        CopilotImmersionHeader(
+        FolioImmersionHeader(
             listState = listState,
             backdropHeight = 264.dp,
             onCollapseChanged = onHeaderCollapsedChange,
@@ -267,7 +267,7 @@ fun HomeScreen(
                 }
             }
         }
-        CopilotStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
+        FolioStatusBarScrim(listState = listState, modifier = Modifier.align(Alignment.TopCenter))
     }
 
     inspectingTx?.let { tx ->
